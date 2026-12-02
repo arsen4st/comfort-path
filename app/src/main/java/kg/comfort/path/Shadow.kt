@@ -23,6 +23,7 @@ data class Walk(
     val km: Double,
     val shade: Double = 0.0,
     val unknown: Double = 0.0,
+    val estimatedShade: Double = 0.0,
 )
 
 data class Sun(val east: Double, val north: Double, val slope: Double)
@@ -57,6 +58,7 @@ class Shadow(private val objects: List<Obstacle>) {
         val x: Double,
         val y: Double,
         val reach: Double,
+        val estimated: Boolean,
     )
 
     private val shapes =
@@ -70,6 +72,7 @@ class Shadow(private val objects: List<Obstacle>) {
                 x,
                 y,
                 v.maxOf { hypot(it.first - x, it.second - y) } + o.radius,
+                o.estimated,
             )
         }
 
@@ -79,6 +82,7 @@ class Shadow(private val objects: List<Obstacle>) {
         val x = (p.lon - 74.6) * 81600
         val y = (p.lat - 42.87) * 111100
         var uncertain = false
+        var estimated = false
         for (o in shapes) {
             val dx = o.x - x
             val dy = o.y - y
@@ -95,7 +99,7 @@ class Shadow(private val objects: List<Obstacle>) {
                 if (
                     (along + half) * s.slope >= o.h * 0.4 && max(0.0, along - half) * s.slope <= o.h
                 )
-                    return 1
+                    estimated = true
             } else
                 for (i in 1 until o.vertices.size) {
                     val (ax, ay) = o.vertices[i - 1]
@@ -107,11 +111,15 @@ class Shadow(private val objects: List<Obstacle>) {
                     val t = ((ax - x) * ey - (ay - y) * ex) / det
                     val u = ((ax - x) * s.north - (ay - y) * s.east) / det
                     if (t >= 0 && u in 0.0..1.0) {
-                        if (o.h <= 0) uncertain = true else if (t * s.slope <= o.h) return 1
+                        if (o.h <= 0) uncertain = true
+                        else if (t * s.slope <= o.h) {
+                            if (!o.estimated) return 1
+                            estimated = true
+                        }
                     }
                 }
         }
-        return if (uncertain) -1 else 0
+        return when { estimated -> 2; uncertain -> -1; else -> 0 }
     }
 
     fun score(w: Walk, start: Long): Walk {
@@ -120,6 +128,7 @@ class Shadow(private val objects: List<Obstacle>) {
         if (total <= 0) return w.copy(unknown = 1.0)
         var done = 0.0
         var shaded = 0.0
+        var estimated = 0.0
         var unknown = 0.0
         lengths.forEachIndexed { i, len ->
             val a = w.points[i]
@@ -130,12 +139,13 @@ class Shadow(private val objects: List<Obstacle>) {
                 val p = Point(a.lon + (b.lon - a.lon) * f, a.lat + (b.lat - a.lat) * f)
                 when (cover(p, sun(p, start + ((done + len * f) / total * w.seconds).toLong()))) {
                     1 -> shaded += len / n
+                    2 -> estimated += len / n
                     -1 -> unknown += len / n
                 }
             }
             done += len
         }
-        return w.copy(shade = shaded / total, unknown = unknown / total)
+        return w.copy(shade = (shaded + estimated) / total, estimatedShade = estimated / total, unknown = unknown / total)
     }
 }
 
