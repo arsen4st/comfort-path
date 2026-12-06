@@ -10,6 +10,7 @@ class RepositoryTest {
     val items = MutableStateFlow(listOf<Saved>())
     val places = MutableStateFlow(listOf<Place>())
     val purchases = MutableStateFlow(listOf<Purchase>())
+    val workouts = MutableStateFlow(listOf<Workout>())
     val fake =
         object : Catalog {
             override fun saved() = items
@@ -17,6 +18,8 @@ class RepositoryTest {
             override fun purchases() = purchases
 
             override fun places() = places
+
+            override fun workouts() = workouts
 
             override suspend fun put(items: List<Place>) {
                 places.value = items
@@ -30,12 +33,21 @@ class RepositoryTest {
                 items.value += item
             }
 
+            override suspend fun put(item: Workout) {
+                val withId = if (item.id == 0) item.copy(id = (workouts.value.maxOfOrNull { it.id } ?: 0) + 1) else item
+                workouts.value = workouts.value.filterNot { it.id == withId.id } + withId
+            }
+
             override suspend fun deletePurchase(id: Int) {
                 purchases.value = purchases.value.filterNot { it.id == id }
             }
 
             override suspend fun deleteSaved(id: Int) {
                 items.value = items.value.filterNot { it.id == id }
+            }
+
+            override suspend fun deleteWorkout(id: Int) {
+                workouts.value = workouts.value.filterNot { it.id == id }
             }
         }
     val repo =

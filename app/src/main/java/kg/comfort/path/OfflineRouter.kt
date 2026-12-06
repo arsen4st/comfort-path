@@ -19,6 +19,19 @@ interface OfflineRouteEngine {
         windFromDeg: Double = 315.0,
         windSpeedMs: Double = 4.0,
     ): List<Walk>
+
+    fun planLoop(
+        start: Point,
+        targetKm: Double,
+        epoch: Long,
+        shadow: Shadow,
+        activityType: ActivityType = ActivityType.RUN,
+        checkCancelled: () -> Unit = {},
+        personHeightM: Double = DEFAULT_PERSON_HEIGHT_M,
+        seasonMode: SeasonMode = SeasonMode.SUMMER,
+        windFromDeg: Double = 315.0,
+        windSpeedMs: Double = 4.0,
+    ): List<Walk> = emptyList()
 }
 
 /**
@@ -357,6 +370,7 @@ private constructor(
         personHeightM: Double,
         seasonMode: SeasonMode,
         windFactor: Double,
+        cycling: Boolean,
         ws: SearchWorkspace,
     ): Double {
         if (ws.edgeExposureStamp[edgeIdx] == ws.exposureStamp) {
@@ -473,11 +487,12 @@ private constructor(
         val exposure =
             if (seasonMode == SeasonMode.WINTER) {
                 var winterCost = baseExposure * windFactor
-                if ((flags and EDGE_FLAG_STEPS) != 0) winterCost += 0.45
+                if ((flags and EDGE_FLAG_STEPS) != 0) winterCost += if (cycling) 4.5 else 0.45
                 if ((flags and EDGE_FLAG_ARTERIAL) != 0) winterCost += 0.22 * windFactor
                 winterCost
             } else {
-                baseExposure
+                if (cycling && (flags and EDGE_FLAG_STEPS) != 0) baseExposure + 4.5
+                else baseExposure
             }
 
         ws.edgeExposure[edgeIdx] = exposure.toFloat()
@@ -500,6 +515,7 @@ private constructor(
         personHeightM: Double,
         seasonMode: SeasonMode,
         windFactor: Double,
+        cycling: Boolean,
         maxRealSec: Double,
         ws: SearchWorkspace,
         checkCancelled: () -> Unit,
@@ -565,7 +581,8 @@ private constructor(
 
                 val stepCost =
                     if (alpha == 0.0) {
-                        sec
+                        if (cycling && ((edgeFlags[e].toInt() and EDGE_FLAG_STEPS) != 0)) sec * 5.0
+                        else sec
                     } else {
                         sec *
                             (1.0 +
@@ -578,6 +595,7 @@ private constructor(
                                         personHeightM,
                                         seasonMode,
                                         windFactor,
+                                        cycling,
                                         ws,
                                     ))
                     }
@@ -677,6 +695,7 @@ private constructor(
                 personHeightM,
                 seasonMode,
                 windFactor,
+                false,
                 0.0,
                 ws,
                 checkCancelled,
@@ -727,6 +746,7 @@ private constructor(
                         personHeightM,
                         seasonMode,
                         windFactor,
+                        false,
                         maxRealSec,
                         ws,
                         checkCancelled,
@@ -740,5 +760,109 @@ private constructor(
         return uniquePaths
             .map { materializeWalk(a, b, startNode, goalNode, it) }
             .sortedBy { it.seconds }
+    }
+
+    /**
+     * Offline Strava-style shaded/wind-sheltered circular loop generator for running & cycling.
+     * Samples 6 compass sectors around `start`, stitches `start -> wp1 -> wp2 -> start` using
+     * shade/wind-aware A* (avoiding stairs in cycling mode), and ranks loops by closeness to
+     * `targetKm` and comfort.
+     */
+    override fun planLoop(
+        start: Point,
+        targetKm: Double,
+        epoch: Long,
+        shadow: Shadow,
+        activityType: ActivityType,
+        checkCancelled: () -> Unit,
+        personHeightM: Double,
+        seasonMode: SeasonMode,
+        windFromDeg: Double,
+        windSpeedMs: Double,
+    ): List<Walk> {
+        checkCancelled()
+        val startNode = nearestNode(start.lon, start.lat)
+        if (startNode < 0) return emptyList()
+
+        val ws = workspaces.get()!!
+        val cycling = activityType == ActivityType.RIDE
+        val ray =
+            if (seasonMode == SeasonMode.WINTER) windRay(windFromDeg)
+            else sunAt(start.lon, start.lat, epoch)
+        val windFactor = (windSpeedMs / 5.0).coerceIn(0.65, 1.75)
+        val comfortAlpha = if (seasonMode == SeasonMode.WINTER || ray.slope > 0.05) 2.4 else 0.0
+
+        val heightBucket = (personHeightM * 20.0).roundToLong() and 0xFFL
+        val timeOrWindBucket =
+            if (seasonMode == SeasonMode.WINTER) {
+                val degB = ((((windFromDeg % 360.0) + 360.0) % 360.0) / 10.0).roundToLong() and 0x3FL
+                val spdB = (windFactor * 10.0).roundToLong() and 0x3FL
+                (degB shl 6) or spdB
+            } else {
+                (epoch / 300L) and 0xFFFFFFFFFFFFL
+            }
+        val cacheKey =
+            ((if (cycling) 1L else 0L) shl 62) or
+                (seasonMode.ordinal.toLong() shl 60) or
+                (heightBucket shl 52) or
+                timeOrWindBucket
+        ws.prepareExposureCache(shadow, cacheKey)
+
+        val clampedKm = targetKm.coerceIn(1.5, 25.0)
+        // Triangle perimeter ~ 3.35 * R in Manhattan/grid street network
+        val radiusM = (clampedKm * 1000.0 / 3.45).coerceIn(380.0, 5200.0)
+        val speedMps = if (cycling) 5.0 else 2.78 // ~18 km/h cycling, ~6:00/km running
+
+        val candidates = ArrayList<Walk>(6)
+        val bearings = doubleArrayOf(0.0, 60.0, 120.0, 180.0, 240.0, 300.0)
+
+        fun offsetPoint(bearingDeg: Double, distM: Double): Point {
+            val rad = Math.toRadians(bearingDeg)
+            val dLon = (sin(rad) * distM) / 81600.0
+            val dLat = (cos(rad) * distM) / 111100.0
+            return Point(
+                (start.lon + dLon).coerceIn(COVERAGE_MIN_LON + 0.002, COVERAGE_MAX_LON - 0.002),
+                (start.lat + dLat).coerceIn(COVERAGE_MIN_LAT + 0.002, COVERAGE_MAX_LAT - 0.002),
+            )
+        }
+
+        for (bearing in bearings) {
+            checkCancelled()
+            val wp1 = offsetPoint(bearing - 28.0, radiusM)
+            val wp2 = offsetPoint(bearing + 28.0, radiusM)
+            val n1 = nearestNode(wp1.lon, wp1.lat)
+            val n2 = nearestNode(wp2.lon, wp2.lat)
+            if (n1 < 0 || n2 < 0 || n1 == startNode || n2 == startNode || n1 == n2) continue
+
+            val leg1 =
+                runAStar(
+                    startNode, n1, comfortAlpha, ray, shadow, personHeightM, seasonMode, windFactor,
+                    cycling, 0.0, ws, checkCancelled,
+                ) ?: continue
+            val leg2 =
+                runAStar(
+                    n1, n2, comfortAlpha, ray, shadow, personHeightM, seasonMode, windFactor,
+                    cycling, 0.0, ws, checkCancelled,
+                ) ?: continue
+            val leg3 =
+                runAStar(
+                    n2, startNode, comfortAlpha, ray, shadow, personHeightM, seasonMode, windFactor,
+                    cycling, 0.0, ws, checkCancelled,
+                ) ?: continue
+
+            val totalM = leg1.meters + leg2.meters + leg3.meters
+            if (totalM < clampedKm * 450.0) continue
+
+            val allEdges = IntArray(leg1.edges.size + leg2.edges.size + leg3.edges.size)
+            System.arraycopy(leg1.edges, 0, allEdges, 0, leg1.edges.size)
+            System.arraycopy(leg2.edges, 0, allEdges, leg1.edges.size, leg2.edges.size)
+            System.arraycopy(leg3.edges, 0, allEdges, leg1.edges.size + leg2.edges.size, leg3.edges.size)
+
+            val raw = RawPath(allEdges, totalM / speedMps, totalM)
+            val walk = materializeWalk(start, start, startNode, startNode, raw)
+            candidates.add(walk)
+        }
+
+        return candidates.sortedBy { abs(it.km - clampedKm) / clampedKm }
     }
 }

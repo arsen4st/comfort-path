@@ -7,6 +7,11 @@
 -keep class kg.comfort.path.Place { *; }
 -keep class kg.comfort.path.Purchase { *; }
 -keep class kg.comfort.path.Saved { *; }
+-keep class kg.comfort.path.Workout { *; }
+-keep class kg.comfort.path.TrackPoint { *; }
+-keep class kg.comfort.path.KmSplit { *; }
+-keep class kg.comfort.path.SegmentEffort { *; }
+-keep class kg.comfort.path.ActivityType { *; }
 -keep class kg.comfort.path.Summary { *; }
 -keep class kg.comfort.path.Leg { *; }
 -keep class kg.comfort.path.Trip { *; }

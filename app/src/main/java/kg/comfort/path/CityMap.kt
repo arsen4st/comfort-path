@@ -101,6 +101,7 @@ internal fun CityMap(
     onPoint: (Point) -> Unit,
     modifier: Modifier,
     visibleShadows: List<List<Point>> = emptyList(),
+    heatmapTracks: List<List<Point>> = emptyList(),
     epoch: Long = 0L,
     seasonMode: SeasonMode = SeasonMode.SUMMER,
     windFromDeg: Double = 315.0,
@@ -273,6 +274,17 @@ internal fun CityMap(
                         lineOpacity(if (dark) 0.65f else 0.55f),
                     )
             )
+            loaded.addSource(GeoJsonSource("sport-heatmap"))
+            loaded.addLayer(
+                LineLayer("sport-heatmap-line", "sport-heatmap")
+                    .withProperties(
+                        lineCap("round"),
+                        lineJoin("round"),
+                        lineColor("#d94e28"),
+                        lineWidth(3.6f),
+                        lineOpacity(if (dark) 0.48f else 0.42f),
+                    )
+            )
             loaded.addSource(GeoJsonSource("fast"))
             loaded.addSource(GeoJsonSource("shade"))
             loaded.addLayer(routeLayer("fast", "fast-outline"))
@@ -345,6 +357,19 @@ internal fun CityMap(
                 return@withContext
             }
             activeStyle.getSourceAs<GeoJsonSource>("building-shadows")?.setGeoJson(geo)
+        }
+    }
+
+    LaunchedEffect(style, heatmapTracks) {
+        val activeStyle = style ?: return@LaunchedEffect
+        val geo =
+            if (heatmapTracks.isEmpty()) EMPTY_COLLECTION
+            else withContext(Dispatchers.Default) { multiLineGeoJson(heatmapTracks) }
+        withContext(Dispatchers.Main.immediate) {
+            if (disposedRef[0] || style !== activeStyle || !activeStyle.isFullyLoaded) {
+                return@withContext
+            }
+            activeStyle.getSourceAs<GeoJsonSource>("sport-heatmap")?.setGeoJson(geo)
         }
     }
 
@@ -748,6 +773,18 @@ private fun geometry(points: List<Point>?): FeatureCollection {
         geoPoints.add(GeoPoint.fromLngLat(p.lon, p.lat))
     }
     return FeatureCollection.fromFeature(Feature.fromGeometry(LineString.fromLngLats(geoPoints)))
+}
+
+private fun multiLineGeoJson(tracks: List<List<Point>>): FeatureCollection {
+    if (tracks.isEmpty()) return EMPTY_COLLECTION
+    val features = ArrayList<Feature>(tracks.size)
+    for (pts in tracks) {
+        if (pts.size < 2) continue
+        val geo = ArrayList<GeoPoint>(pts.size)
+        for (p in pts) geo.add(GeoPoint.fromLngLat(p.lon, p.lat))
+        features.add(Feature.fromGeometry(LineString.fromLngLats(geo)))
+    }
+    return FeatureCollection.fromFeatures(features)
 }
 
 private fun shadowPolygonsGeoJson(polygons: List<List<Point>>): FeatureCollection {

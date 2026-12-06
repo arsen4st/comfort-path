@@ -95,6 +95,7 @@ class CityModel internal constructor(
     val places = watch(repo.places)
     val purchases = watch(repo.purchases)
     val saved = watch(repo.saved)
+    val workouts = watch(repo.workouts)
     val sessionId: String = java.util.UUID.randomUUID().toString()
     var a by mutableStateOf(Hit("Ала-Тоо", Point(74.6037, 42.8757)))
     var b by mutableStateOf(Hit("Парк Панфилова", Point(74.598, 42.8802)))
@@ -126,6 +127,16 @@ class CityModel internal constructor(
     var windFromDegOverride by mutableStateOf<Double?>(null)
         private set
     var visibleShadows by mutableStateOf<List<List<Point>>>(emptyList())
+        private set
+    var showHeatmap by mutableStateOf(false)
+        private set
+    var heatmapTracks by mutableStateOf<List<List<Point>>>(emptyList())
+        private set
+    var loopResults by mutableStateOf<List<Walk>>(emptyList())
+        private set
+    var loopBusy by mutableStateOf(false)
+        private set
+    var loopMessage by mutableStateOf("")
         private set
     var epoch by mutableLongStateOf(Instant.now().epochSecond)
     var message by mutableStateOf("")
@@ -573,6 +584,134 @@ class CityModel internal constructor(
         modelScope.launch { repo.deletePurchase(id) }
     }
 
+    fun selectShowHeatmap(enabled: Boolean) {
+        showHeatmap = enabled
+        if (enabled) refreshHeatmapTracks()
+    }
+
+    private fun refreshHeatmapTracks() {
+        modelScope.launch {
+            val items = (workouts.value as? ListState.Ready)?.items.orEmpty()
+            heatmapTracks =
+                withContext(Dispatchers.Default) {
+                    items.mapNotNull { w ->
+                        val pts = repo.parseTrack(w).map { it.toPoint() }
+                        pts.takeIf { it.size >= 2 }
+                    }
+                }
+        }
+    }
+
+    fun finishAndSaveWorkout() {
+        val snapshot = SportTrackerStore.state.value
+        val type = snapshot.activityType
+        val pts = snapshot.points
+        SportTrackerStore.reset(type)
+        if (pts.size < 2 || snapshot.distanceM < 30.0) {
+            SportTrackerStore.update {
+                it.copy(statusMessage = "Слишком короткий трек (< 30 м) — не сохранён")
+            }
+            return
+        }
+        val title =
+            "${type.label} · ${String.format(java.util.Locale.US, "%.2f км", snapshot.distanceM / 1000.0)}"
+        modelScope.launch {
+            runCatching {
+                repo.saveRecordedWorkout(
+                    title = title,
+                    type = type,
+                    startedAt =
+                        snapshot.startedAtEpoch.takeIf { it > 0L } ?: Instant.now().epochSecond,
+                    points = pts,
+                    personHeightM = personHeightM,
+                    seasonMode = seasonMode,
+                    windFromDeg = effectiveWindFromDeg,
+                )
+            }
+            if (showHeatmap) refreshHeatmapTracks()
+        }
+    }
+
+    fun deleteWorkout(id: Int) {
+        modelScope.launch {
+            repo.deleteWorkout(id)
+            if (showHeatmap) refreshHeatmapTracks()
+        }
+    }
+
+    fun generateLoopRoutes(targetKm: Double, type: ActivityType) {
+        if (loopBusy) return
+        loopBusy = true
+        loopMessage = ""
+        modelScope.launch {
+            try {
+                val loops =
+                    repo.planLoop(
+                        start = a.point,
+                        targetKm = targetKm,
+                        epoch = epoch,
+                        activityType = type,
+                        personHeightM = personHeightM,
+                        seasonMode = seasonMode,
+                        windFromDeg = effectiveWindFromDeg,
+                        windSpeedMs = effectiveWindSpeedMs,
+                    )
+                loopResults = loops
+                loopMessage =
+                    if (loops.isEmpty()) "Не удалось построить кольцо из выбранной точки"
+                    else "Найдено колец: ${loops.size} · выберите лучшее"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                loopMessage = e.message ?: "Ошибка построения кольца"
+            } finally {
+                loopBusy = false
+            }
+        }
+    }
+
+    fun openLoopOnMap(walk: Walk, type: ActivityType, index: Int) {
+        invalidate()
+        closeSearch()
+        val label = "${type.shortLabel}-кольцо #$index (${String.format(java.util.Locale.US, "%.1f км", walk.km)})"
+        val startPt = walk.points.firstOrNull() ?: a.point
+        val endPt = walk.points.lastOrNull() ?: startPt
+        val fromHit = Hit(a.label, startPt)
+        val toHit = Hit(label, endPt)
+        a = fromHit
+        b = toHit
+        val input = RouteInput(fromHit, toHit, epoch)
+        result = RouteResult(input, listOf(walk))
+        showFast = true
+        routePresentationId++
+        openSavedEventId++
+    }
+
+    fun openWorkoutOnMap(workout: Workout, track: List<TrackPoint>) {
+        val pts = track.map { it.toPoint() }
+        if (pts.size < 2) return
+        invalidate()
+        closeSearch()
+        val walk =
+            Walk(
+                points = pts,
+                seconds = workout.movingSec.coerceAtLeast(1).toDouble(),
+                km = workout.distanceM / 1000.0,
+                shade = workout.shadeRatio,
+                unknown = 0.0,
+            )
+        val fromHit = Hit(workout.title, pts.first())
+        val toHit = Hit("Финиш", pts.last())
+        a = fromHit
+        b = toHit
+        epoch = workout.startedAt
+        val input = RouteInput(fromHit, toHit, workout.startedAt)
+        result = RouteResult(input, listOf(walk))
+        showFast = true
+        routePresentationId++
+        openSavedEventId++
+    }
+
     fun theme(dark: Boolean) {
         modelScope.launch { repo.theme(dark) }
     }
@@ -609,16 +748,17 @@ class MainActivity : ComponentActivity() {
                 val density = LocalDensity.current
                 val nav = rememberNavController()
                 val entry by nav.currentBackStackEntryAsState()
-                val tabs = remember { listOf("map", "places", "settings") }
-                val tabLabels = remember { listOf("Карта", "Места", "Настройки") }
+                val tabs = remember { listOf("map", "sport", "places", "settings") }
+                val tabLabels = remember { listOf("Карта", "Спорт", "Места", "Настройки") }
                 var dockHeightPx by remember { mutableIntStateOf(0) }
                 val dockInsetDp =
                     if (dockHeightPx > 0) with(density) { dockHeightPx.toDp() } else 92.dp
                 val currentRoute = entry?.destination?.route
                 val selectedTabIndex =
                     when {
-                        currentRoute?.substringBefore('/') == "places" -> 1
-                        currentRoute == "settings" || currentRoute == "shopping" -> 2
+                        currentRoute == "sport" -> 1
+                        currentRoute?.substringBefore('/') == "places" -> 2
+                        currentRoute == "settings" || currentRoute == "shopping" -> 3
                         else -> 0
                     }
                 fun go(route: String) {
@@ -648,6 +788,13 @@ class MainActivity : ComponentActivity() {
                                 dark = dark,
                                 darkReady = darkReady,
                                 bottomDockInset = dockInsetDp + 6.dp,
+                            )
+                        }
+                        composable("sport") {
+                            SportScreen(
+                                model = vm,
+                                bottomDockInset = dockInsetDp + 6.dp,
+                                onOpenMap = { go("map") },
                             )
                         }
                         composable("places") {

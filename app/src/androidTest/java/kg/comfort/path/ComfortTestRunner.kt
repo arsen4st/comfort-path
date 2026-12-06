@@ -57,6 +57,35 @@ object TestOfflineRoutingService {
                 } else {
                     emptyList()
                 }
+
+            override fun planLoop(
+                start: Point,
+                targetKm: Double,
+                epoch: Long,
+                shadow: Shadow,
+                activityType: ActivityType,
+                checkCancelled: () -> Unit,
+                personHeightM: Double,
+                seasonMode: SeasonMode,
+                windFromDeg: Double,
+                windSpeedMs: Double,
+            ): List<Walk> =
+                if (useRealOffline.get()) {
+                    delegate.planLoop(
+                        start = start,
+                        targetKm = targetKm,
+                        epoch = epoch,
+                        shadow = shadow,
+                        activityType = activityType,
+                        checkCancelled = checkCancelled,
+                        personHeightM = personHeightM,
+                        seasonMode = seasonMode,
+                        windFromDeg = windFromDeg,
+                        windSpeedMs = windSpeedMs,
+                    )
+                } else {
+                    emptyList()
+                }
         }
 }
 

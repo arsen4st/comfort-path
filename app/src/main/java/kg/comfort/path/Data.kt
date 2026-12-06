@@ -45,6 +45,26 @@ data class Saved(
     val json: String,
 )
 
+@Entity
+data class Workout(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val title: String,
+    val type: String, // ActivityType.RUN / RIDE
+    val startedAt: Long,
+    val movingSec: Int,
+    val elapsedSec: Int,
+    val distanceM: Double,
+    val elevGainM: Double,
+    val elevLossM: Double,
+    val maxSpeedMps: Double,
+    val calories: Int,
+    val shadeRatio: Double,
+    val seasonMode: String,
+    val trackJson: String,
+    val splitsJson: String,
+    val segmentsJson: String,
+)
+
 @Dao
 interface Catalog {
     @Query("SELECT * FROM Place ORDER BY title") fun places(): Flow<List<Place>>
@@ -53,20 +73,54 @@ interface Catalog {
 
     @Query("SELECT * FROM Saved ORDER BY id DESC") fun saved(): Flow<List<Saved>>
 
+    @Query("SELECT * FROM Workout ORDER BY startedAt DESC") fun workouts(): Flow<List<Workout>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(items: List<Place>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(item: Purchase)
 
     @Insert suspend fun put(item: Saved)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(item: Workout)
+
     @Query("DELETE FROM Purchase WHERE id = :id") suspend fun deletePurchase(id: Int)
 
     @Query("DELETE FROM Saved WHERE id = :id") suspend fun deleteSaved(id: Int)
+
+    @Query("DELETE FROM Workout WHERE id = :id") suspend fun deleteWorkout(id: Int)
 }
 
+internal val MIGRATION_1_2 =
+    object : androidx.room.migration.Migration(1, 2) {
+        override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `Workout` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `type` TEXT NOT NULL,
+                    `startedAt` INTEGER NOT NULL,
+                    `movingSec` INTEGER NOT NULL,
+                    `elapsedSec` INTEGER NOT NULL,
+                    `distanceM` REAL NOT NULL,
+                    `elevGainM` REAL NOT NULL,
+                    `elevLossM` REAL NOT NULL,
+                    `maxSpeedMps` REAL NOT NULL,
+                    `calories` INTEGER NOT NULL,
+                    `shadeRatio` REAL NOT NULL,
+                    `seasonMode` TEXT NOT NULL,
+                    `trackJson` TEXT NOT NULL,
+                    `splitsJson` TEXT NOT NULL,
+                    `segmentsJson` TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
 @Database(
-    entities = [Place::class, Purchase::class, Saved::class],
-    version = 1,
+    entities = [Place::class, Purchase::class, Saved::class, Workout::class],
+    version = 2,
     exportSchema = false,
 )
 abstract class Cache : RoomDatabase() {
@@ -205,6 +259,33 @@ class AssetOfflineRouteEngine(private val ctx: Context) : OfflineRouteEngine {
                 windSpeedMs = windSpeedMs,
             )
             .orEmpty()
+
+    override fun planLoop(
+        start: Point,
+        targetKm: Double,
+        epoch: Long,
+        shadow: Shadow,
+        activityType: ActivityType,
+        checkCancelled: () -> Unit,
+        personHeightM: Double,
+        seasonMode: SeasonMode,
+        windFromDeg: Double,
+        windSpeedMs: Double,
+    ): List<Walk> =
+        router
+            ?.planLoop(
+                start = start,
+                targetKm = targetKm,
+                epoch = epoch,
+                shadow = shadow,
+                activityType = activityType,
+                checkCancelled = checkCancelled,
+                personHeightM = personHeightM,
+                seasonMode = seasonMode,
+                windFromDeg = windFromDeg,
+                windSpeedMs = windSpeedMs,
+            )
+            .orEmpty()
 }
 
 class Repository(
@@ -221,6 +302,7 @@ class Repository(
 
     val places = dao.places()
     val purchases = dao.purchases()
+    val workouts = dao.workouts()
     val saved =
         dao.saved()
             .map { rows ->
@@ -254,6 +336,122 @@ class Repository(
     suspend fun deleteSaved(id: Int) {
         dao.deleteSaved(id)
         restoredCache.remove(id)
+    }
+
+    suspend fun deleteWorkout(id: Int) = dao.deleteWorkout(id)
+
+    fun parseTrack(workout: Workout): List<TrackPoint> =
+        runCatching {
+            gson.fromJson(workout.trackJson, Array<TrackPoint>::class.java)?.toList().orEmpty()
+        }.getOrDefault(emptyList())
+
+    fun parseSplits(workout: Workout): List<KmSplit> =
+        runCatching {
+            gson.fromJson(workout.splitsJson, Array<KmSplit>::class.java)?.toList().orEmpty()
+        }.getOrDefault(emptyList())
+
+    fun parseSegments(workout: Workout): List<SegmentEffort> =
+        runCatching {
+            gson.fromJson(workout.segmentsJson, Array<SegmentEffort>::class.java)?.toList().orEmpty()
+        }.getOrDefault(emptyList())
+
+    suspend fun saveRecordedWorkout(
+        title: String,
+        type: ActivityType,
+        startedAt: Long,
+        points: List<TrackPoint>,
+        personHeightM: Double = DEFAULT_PERSON_HEIGHT_M,
+        seasonMode: SeasonMode = SeasonMode.SUMMER,
+        windFromDeg: Double = 315.0,
+    ): Workout =
+        withContext(Dispatchers.Default) {
+            val summary = SportEngine.analyzeTrack(points, type)
+            val routePts = points.map { it.toPoint() }
+            val scored =
+                if (routePts.size >= 2) {
+                    val fixedRay = if (seasonMode == SeasonMode.WINTER) windRay(windFromDeg) else null
+                    val walk =
+                        Walk(
+                            points = routePts,
+                            seconds = summary.movingSec.coerceAtLeast(1).toDouble(),
+                            km = summary.distanceM / 1000.0,
+                        )
+                    runCatching {
+                        shadows.score(
+                            w = walk,
+                            start = startedAt,
+                            personHeightM = personHeightM,
+                            checkSidewalks = true,
+                            fixedRay = fixedRay,
+                        )
+                    }.getOrDefault(walk)
+                } else {
+                    null
+                }
+            val workout =
+                Workout(
+                    title = title,
+                    type = type.name,
+                    startedAt = startedAt,
+                    movingSec = summary.movingSec,
+                    elapsedSec = summary.elapsedSec,
+                    distanceM = summary.distanceM,
+                    elevGainM = summary.elevGainM,
+                    elevLossM = summary.elevLossM,
+                    maxSpeedMps = summary.maxSpeedMps,
+                    calories = summary.calories,
+                    shadeRatio = if (scored != null && scored.unknown < 0.999) scored.shade else 0.0,
+                    seasonMode = seasonMode.name,
+                    trackJson = gson.toJson(points),
+                    splitsJson = gson.toJson(summary.splits),
+                    segmentsJson = gson.toJson(summary.segmentEfforts),
+                )
+            dao.put(workout)
+            workout
+        }
+
+    suspend fun planLoop(
+        start: Point,
+        targetKm: Double,
+        epoch: Long,
+        activityType: ActivityType = ActivityType.RUN,
+        personHeightM: Double = DEFAULT_PERSON_HEIGHT_M,
+        seasonMode: SeasonMode = SeasonMode.SUMMER,
+        windFromDeg: Double = 315.0,
+        windSpeedMs: Double = 4.0,
+    ): List<Walk> {
+        require(start.inside()) { "Точка старта должна находиться в пределах Бишкека" }
+        val localEngine = offlineRouter ?: return emptyList()
+        val rawLoops =
+            withContext(Dispatchers.Default) {
+                val ctx = currentCoroutineContext()
+                localEngine.planLoop(
+                    start = start,
+                    targetKm = targetKm,
+                    epoch = epoch,
+                    shadow = shadows,
+                    activityType = activityType,
+                    checkCancelled = ctx::ensureActive,
+                    personHeightM = personHeightM,
+                    seasonMode = seasonMode,
+                    windFromDeg = windFromDeg,
+                    windSpeedMs = windSpeedMs,
+                )
+            }
+        if (rawLoops.isEmpty()) return emptyList()
+        val scored =
+            rescore(
+                walks = rawLoops,
+                epoch = epoch,
+                personHeightM = personHeightM,
+                seasonMode = seasonMode,
+                windFromDeg = windFromDeg,
+                checkSidewalks = true,
+            )
+        return scored.sortedByDescending { w ->
+            val distErr = kotlin.math.abs(w.km - targetKm) / targetKm.coerceAtLeast(1.0)
+            w.shade - distErr * 0.45
+        }
     }
 
     val darkKey = booleanPreferencesKey("dark")
@@ -878,7 +1076,10 @@ object Services {
                 .build()
                 .create(OpenMeteoAirQuality::class.java)
         return Repository(
-            Room.databaseBuilder(context, Cache::class.java, "city.db").build().catalog(),
+            Room.databaseBuilder(context, Cache::class.java, "city.db")
+                .addMigrations(MIGRATION_1_2)
+                .build()
+                .catalog(),
             context,
             router,
             photon,
