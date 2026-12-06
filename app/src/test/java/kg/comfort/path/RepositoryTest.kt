@@ -693,4 +693,114 @@ class RepositoryTest {
         assertTrue("offline center routing must be fast (<1500ms JVM cold)", centerMs < 1500.0)
         assertTrue("offline cross-city routing must be fast (<3000ms JVM cold)", cityMs < 3000.0)
     }
+
+    @Test
+    fun winterOfflineRoutingWorksAtNightAndFindsWindShelteredPaths() = runBlocking {
+        val objectsFile = java.io.File("src/main/assets/objects.bin")
+        val graphFile = java.io.File("src/main/assets/graph.bin")
+        val router = graphFile.inputStream().use { OfflineRouter.fromBinary(it) }
+
+        val context = Mockito.mock(android.content.Context::class.java)
+        val assets = Mockito.mock(android.content.res.AssetManager::class.java)
+        Mockito.`when`(context.assets).thenReturn(assets)
+        Mockito.`when`(assets.open("objects.bin")).thenAnswer { objectsFile.inputStream() }
+        Mockito.`when`(assets.open("addresses.tsv")).thenAnswer {
+            java.io.File("src/main/assets/addresses.tsv").inputStream()
+        }
+
+        var networkCalls = 0
+        val repository =
+            Repository(
+                fake,
+                context,
+                object : Router {
+                    override suspend fun route(request: String): Answer {
+                        networkCalls++
+                        throw java.io.IOException("must not hit network")
+                    }
+                },
+                Mockito.mock(Photon::class.java),
+                offlineRouter = router,
+            )
+
+        val winterNight = java.time.Instant.parse("2026-12-20T18:00:00Z").epochSecond
+        val walks =
+            repository.routes(
+                a = Point(74.6037, 42.8757),
+                b = Point(74.5990, 42.8796),
+                epoch = winterNight,
+                personHeightM = 1.90,
+                seasonMode = SeasonMode.WINTER,
+                windFromDeg = 315.0,
+                windSpeedMs = 8.0,
+            )
+
+        assertEquals(0, networkCalls)
+        assertTrue("winter routes must exist at night", walks.isNotEmpty())
+        assertTrue("winter wind shelter must be evaluated at night (unknown < 0.05)", walks.all { it.unknown < 0.05 })
+        assertTrue("enriched Bishkek buildings should provide real wind shelter", walks.maxOf { it.shade } > 0.25)
+    }
+
+    @Test
+    fun weatherApiParsesBishkekWeatherAndCachesForTenMinutes() = runBlocking {
+        var wCalls = 0
+        var aqCalls = 0
+        val repository =
+            Repository(
+                fake,
+                Mockito.mock(android.content.Context::class.java),
+                object : Router {
+                    override suspend fun route(request: String): Answer =
+                        throw java.io.IOException("unused")
+                },
+                Mockito.mock(Photon::class.java),
+                weatherApi =
+                    object : OpenMeteoWeather {
+                        override suspend fun current(
+                            lat: Double,
+                            lon: Double,
+                            fields: String,
+                            windUnit: String,
+                        ): WeatherResponse {
+                            wCalls++
+                            return WeatherResponse(
+                                WeatherCurrent(
+                                    temperature_2m = -4.5,
+                                    apparent_temperature = -9.0,
+                                    wind_speed_10m = 6.2,
+                                    wind_direction_10m = 290.0,
+                                    cloud_cover = 80.0,
+                                    snowfall = 1.2,
+                                    rain = 0.0,
+                                )
+                            )
+                        }
+                    },
+                airQualityApi =
+                    object : OpenMeteoAirQuality {
+                        override suspend fun current(
+                            lat: Double,
+                            lon: Double,
+                            fields: String,
+                        ): AirQualityResponse {
+                            aqCalls++
+                            return AirQualityResponse(
+                                AirQualityCurrent(pm2_5 = 64.5, european_aqi = 72.0, uv_index = 1.5)
+                            )
+                        }
+                    },
+            )
+
+        val first = repository.weather()
+        val second = repository.weather()
+        assertNotNull(first)
+        assertEquals(first, second)
+        assertEquals(1, wCalls)
+        assertEquals(1, aqCalls)
+        assertEquals(-4.5, first!!.tempC, 1e-6)
+        assertEquals(6.2, first.windSpeedMs, 1e-6)
+        assertEquals(290.0, first.windFromDeg, 1e-6)
+        assertEquals(64.5, first.pm25!!, 1e-6)
+        assertEquals(72, first.europeanAqi)
+    }
 }

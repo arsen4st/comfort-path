@@ -204,6 +204,11 @@ fun RouteScreen(
                 )
             },
             modifier = Modifier.fillMaxSize(),
+            visibleShadows = model.visibleShadows,
+            epoch = model.epoch,
+            seasonMode = model.seasonMode,
+            windFromDeg = model.effectiveWindFromDeg,
+            onViewportChanged = model::updateViewportShadows,
         )
 
         Box(
@@ -224,6 +229,8 @@ fun RouteScreen(
                 searching = searching,
                 picking = picking,
                 epoch = model.epoch,
+                seasonMode = model.seasonMode,
+                weather = model.weather,
                 queryFocus = queryFocus,
                 fromFocus = fromFocus,
                 toFocus = toFocus,
@@ -270,6 +277,8 @@ fun RouteScreen(
                     maxPanelHeight = maxPanelHeightDp,
                     limit = model.limit,
                     minShade = model.minShade,
+                    seasonMode = model.seasonMode,
+                    personHeightCm = model.personHeightCm,
                     epoch = model.epoch,
                     busy = model.busy,
                     saving = model.saving,
@@ -280,6 +289,9 @@ fun RouteScreen(
                     onToggleExpanded = { expanded = !expanded },
                     onSetExpanded = { expanded = it },
                     onDepartAt = model::departAt,
+                    onPreviewEpoch = model::previewEpoch,
+                    onCommitPreviewEpoch = model::commitPreviewEpoch,
+                    onSetSeasonMode = model::selectSeasonMode,
                     onSetDetour = model::setDetour,
                     onSetMinShade = model::selectMinShade,
                     onSelectRoute = model::selectRoute,
@@ -302,6 +314,8 @@ private fun TopSearchCard(
     searching: Boolean,
     picking: Boolean,
     epoch: Long,
+    seasonMode: SeasonMode,
+    weather: BishkekWeather?,
     queryFocus: FocusRequester,
     fromFocus: FocusRequester,
     toFocus: FocusRequester,
@@ -350,12 +364,32 @@ private fun TopSearchCard(
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     text = "Comfort Path",
                     style = MaterialTheme.typography.titleSmall,
                     color = tokens.textPrimary,
                 )
+                weather?.let { w ->
+                    val temp = "${w.tempC.roundToInt()}°"
+                    val detail =
+                        if (seasonMode == SeasonMode.WINTER) {
+                            val wind = "${w.windSpeedMs.roundToInt()} м/с"
+                            val pm = w.pm25?.let { " · PM ${it.roundToInt()}" } ?: ""
+                            "$temp · $wind$pm"
+                        } else {
+                            val uv = w.uvIndex?.takeIf { it >= 1.0 }?.let { " · UV ${it.roundToInt()}" } ?: ""
+                            "$temp$uv"
+                        }
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = tokens.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(Modifier.weight(1f))
                 SolarCompassBadge(epoch = epoch)
             }
@@ -622,6 +656,8 @@ private fun RouteBottomPanel(
     maxPanelHeight: Dp,
     limit: Int,
     minShade: Int,
+    seasonMode: SeasonMode,
+    personHeightCm: Int,
     epoch: Long,
     busy: Boolean,
     saving: Boolean,
@@ -632,6 +668,9 @@ private fun RouteBottomPanel(
     onToggleExpanded: () -> Unit,
     onSetExpanded: (Boolean) -> Unit,
     onDepartAt: (Long) -> Unit,
+    onPreviewEpoch: (Long) -> Unit,
+    onCommitPreviewEpoch: () -> Unit,
+    onSetSeasonMode: (SeasonMode) -> Unit,
     onSetDetour: (Int) -> Unit,
     onSetMinShade: (Int) -> Unit,
     onSelectRoute: (Boolean) -> Unit,
@@ -779,6 +818,69 @@ private fun RouteBottomPanel(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    LiquidGlassChip(
+                        label = "Лето · тень",
+                        selected = seasonMode == SeasonMode.SUMMER,
+                        onClick = { onSetSeasonMode(SeasonMode.SUMMER) },
+                    )
+                    LiquidGlassChip(
+                        label = "Зима · ветер",
+                        selected = seasonMode == SeasonMode.WINTER,
+                        onClick = { onSetSeasonMode(SeasonMode.WINTER) },
+                    )
+                    Text(
+                        text = "Рост $personHeightCm см",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = tokens.textMuted,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+                if (seasonMode == SeasonMode.SUMMER) {
+                    val zoned = remember(epoch) { Instant.ofEpochSecond(epoch).atZone(BISHKEK_ZONE) }
+                    val minuteOfDay = (zoned.hour * 60 + zoned.minute).coerceIn(420, 1260)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "%02d:%02d", zoned.hour, zoned.minute),
+                            style =
+                                MaterialTheme.typography.labelMedium.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                            color = tokens.textSecondary,
+                            modifier = Modifier.width(42.dp),
+                        )
+                        Slider(
+                            value = minuteOfDay.toFloat(),
+                            onValueChange = { v ->
+                                val mins = ((v / 10f).roundToInt() * 10).coerceIn(420, 1260)
+                                val nextEpoch =
+                                    zoned
+                                        .withHour(mins / 60)
+                                        .withMinute(mins % 60)
+                                        .withSecond(0)
+                                        .toEpochSecond()
+                                onPreviewEpoch(nextEpoch)
+                            },
+                            onValueChangeFinished = onCommitPreviewEpoch,
+                            valueRange = 420f..1260f,
+                            modifier = Modifier.weight(1f).height(28.dp),
+                            colors =
+                                SliderDefaults.colors(
+                                    thumbColor = tokens.shadeAccent,
+                                    activeTrackColor = tokens.shadeAccent,
+                                    inactiveTrackColor = tokens.hairlineStrong,
+                                ),
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         text = "Обход по времени",
                         style = MaterialTheme.typography.labelMedium,
@@ -799,7 +901,7 @@ private fun RouteBottomPanel(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Цель тени",
+                        text = if (seasonMode == SeasonMode.WINTER) "Укрытие" else "Цель тени",
                         style = MaterialTheme.typography.labelMedium,
                         color = tokens.textSecondary,
                         modifier = Modifier.padding(end = 2.dp),
@@ -833,6 +935,7 @@ private fun RouteBottomPanel(
                         modifier = Modifier.weight(1f),
                         dark = dark,
                         shaded = false,
+                        seasonMode = seasonMode,
                     ) {
                         onSelectRoute(true)
                     }
@@ -845,12 +948,14 @@ private fun RouteBottomPanel(
                             modifier = Modifier.weight(1f),
                             dark = dark,
                             shaded = true,
+                            seasonMode = seasonMode,
                             delta = if (extra > 0) "+$extra мин" else null,
                         ) {
                             onSelectRoute(false)
                         }
                     }
                 }
+                val metricWord = if (seasonMode == SeasonMode.WINTER) "укрытия" else "тени"
                 val notice =
                     when {
                         shade != null -> {
@@ -858,20 +963,20 @@ private fun RouteBottomPanel(
                             val gain = ((shade.shade - fast.shade) * 100).roundToInt()
                             when {
                                 minShade in 1..89 && shadePct < minShade ->
-                                    "Максимум при +$limit% — ≈$shadePct% тени (цель $minShade%)"
+                                    "Максимум при +$limit% — ≈$shadePct% $metricWord (цель $minShade%)"
                                 minShade in 1..89 ->
-                                    "Цель $minShade% достигнута · ≈$shadePct% тени (+$gain п. п.)"
-                                gain > 0 -> "Примерно на $gain п. п. больше тени"
-                                else -> "Расчёт показывает небольшой прирост тени"
+                                    "Цель $minShade% достигнута · ≈$shadePct% $metricWord (+$gain п. п.)"
+                                gain > 0 -> "Примерно на $gain п. п. больше $metricWord"
+                                else -> "Расчёт показывает небольшой прирост $metricWord"
                             }
                         }
                         walksCount == 1 -> "Сервис нашёл один путь в центре"
-                        hasUnknownAlternatives -> "Мало данных для сравнения тени"
+                        hasUnknownAlternatives -> "Мало данных для сравнения $metricWord"
                         minShade in 1..89 && (fast.shade * 100).roundToInt() >= minShade ->
-                            "Быстрый уже даёт ≈${(fast.shade * 100).roundToInt()}% тени (цель $minShade%)"
+                            "Быстрый уже даёт ≈${(fast.shade * 100).roundToInt()}% $metricWord (цель $minShade%)"
                         hasShadierOutsideLimit ->
-                            "Более тенистый путь выходит за выбранный допуск"
-                        else -> "По доступным данным выигрыша по тени нет"
+                            "Более комфортный путь выходит за выбранный допуск"
+                        else -> "По доступным данным выигрыша нет"
                     }
                 Text(
                     text = notice,
@@ -934,6 +1039,7 @@ private fun RouteCard(
     modifier: Modifier,
     dark: Boolean,
     shaded: Boolean,
+    seasonMode: SeasonMode = SeasonMode.SUMMER,
     delta: String? = null,
     onClick: () -> Unit,
 ) {
@@ -1069,12 +1175,33 @@ private fun RouteCard(
 
             Text(
                 text =
-                    if (walk.unknown >= 0.999999) "Тень · нет оценки"
-                    else "≈${(walk.shade * 100).roundToInt()}% в тени",
+                    when {
+                        walk.unknown >= 0.999999 && seasonMode == SeasonMode.WINTER ->
+                            "Укрытие · нет оценки"
+                        walk.unknown >= 0.999999 -> "Тень · нет оценки"
+                        seasonMode == SeasonMode.WINTER ->
+                            "≈${(walk.shade * 100).roundToInt()}% от ветра"
+                        else -> "≈${(walk.shade * 100).roundToInt()}% в тени"
+                    },
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Medium,
                 color = if (walk.unknown >= 0.999999) tokens.textSecondary else tokens.textPrimary,
             )
+
+            if (walk.preferredSide != 0 && walk.unknown < 0.999999) {
+                val advPct = (walk.sideAdvantage * 100).roundToInt().coerceAtLeast(1)
+                val sideText =
+                    if (walk.preferredSide < 0) "← Левая сторона (+$advPct%)"
+                    else "→ Правая сторона (+$advPct%)"
+                Text(
+                    text = sideText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Medium,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
             Text(
                 text =

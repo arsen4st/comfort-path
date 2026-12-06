@@ -14,13 +14,18 @@ interface OfflineRouteEngine {
         epoch: Long,
         shadow: Shadow,
         checkCancelled: () -> Unit = {},
+        personHeightM: Double = DEFAULT_PERSON_HEIGHT_M,
+        seasonMode: SeasonMode = SeasonMode.SUMMER,
+        windFromDeg: Double = 315.0,
+        windSpeedMs: Double = 4.0,
     ): List<Walk>
 }
 
 /**
- * Fast offline pedestrian router on a compressed OSM CSR graph (`graph.bin`).
- * Runs A* (fast route) plus shade-aware A* across a ladder of sun penalties using a lazy
- * per-edge shade cache backed by [Shadow.sampleCover].
+ * Fast offline pedestrian router on a compressed OSM CSR graph (`graph.bin` CPG1/CPG2).
+ * Runs A* (fast route) plus comfort-aware A* across a ladder of exposure penalties using a lazy
+ * per-edge cache backed by [Shadow.sampleCover] (sun shade in summer, upwind wind-shelter + winter
+ * stairs/arterial avoidance in winter).
  */
 class OfflineRouter
 private constructor(
@@ -32,6 +37,7 @@ private constructor(
     private val edgeTo: IntArray,
     private val edgeLen: FloatArray,
     private val edgeSec: FloatArray,
+    private val edgeFlags: ByteArray,
     private val edgeGeomStart: IntArray,
     private val geomLon: FloatArray,
     private val geomLat: FloatArray,
@@ -40,7 +46,14 @@ private constructor(
         private const val MAGIC_0 = 'C'.code.toByte()
         private const val MAGIC_1 = 'P'.code.toByte()
         private const val MAGIC_2 = 'G'.code.toByte()
-        private const val MAGIC_3 = '1'.code.toByte()
+        private const val MAGIC_3_V1 = '1'.code.toByte()
+        private const val MAGIC_3_V2 = '2'.code.toByte()
+
+        internal const val EDGE_FLAG_STEPS = 1
+        internal const val EDGE_FLAG_ARTERIAL = 2
+        internal const val EDGE_FLAG_FOOTWAY = 4
+
+        private const val SIDEWALK_OFFSET_M = 5.5
         private const val MAX_SPEED_MPS = 1.38
         private const val WALK_CONNECTOR_MPS = 1.30
         private const val MAX_SNAP_DISTANCE_M = 600.0
@@ -51,12 +64,18 @@ private constructor(
             DataInputStream(BufferedInputStream(stream, 65536)).use { dis ->
                 val header = ByteArray(16)
                 dis.readFully(header)
-                require(
-                    header[0] == MAGIC_0 &&
-                        header[1] == MAGIC_1 &&
-                        header[2] == MAGIC_2 &&
-                        header[3] == MAGIC_3
-                ) { "Invalid graph.bin magic" }
+                val version =
+                    when {
+                        header[0] == MAGIC_0 &&
+                            header[1] == MAGIC_1 &&
+                            header[2] == MAGIC_2 &&
+                            header[3] == MAGIC_3_V2 -> 2
+                        header[0] == MAGIC_0 &&
+                            header[1] == MAGIC_1 &&
+                            header[2] == MAGIC_2 &&
+                            header[3] == MAGIC_3_V1 -> 1
+                        else -> throw IllegalArgumentException("Invalid graph.bin magic")
+                    }
                 val hb = ByteBuffer.wrap(header, 4, 12).order(ByteOrder.LITTLE_ENDIAN)
                 val n = hb.int
                 val e = hb.int
@@ -88,6 +107,10 @@ private constructor(
                 val edgeGeomStart = readIntArray(e + 1)
                 val geomLon = readFloatArray(g)
                 val geomLat = readFloatArray(g)
+                val edgeFlags = ByteArray(e)
+                if (version >= 2) {
+                    dis.readFully(edgeFlags)
+                }
 
                 return OfflineRouter(
                     nodeCount = n,
@@ -98,6 +121,7 @@ private constructor(
                     edgeTo = edgeTo,
                     edgeLen = edgeLen,
                     edgeSec = edgeSec,
+                    edgeFlags = edgeFlags,
                     edgeGeomStart = edgeGeomStart,
                     geomLon = geomLon,
                     geomLat = geomLat,
@@ -178,11 +202,11 @@ private constructor(
         var heapF = DoubleArray(2048)
         var heapSize = 0
 
-        val edgeSun = FloatArray(e)
-        val edgeSunStamp = IntArray(e)
-        var sunStamp = 0
+        val edgeExposure = FloatArray(e)
+        val edgeExposureStamp = IntArray(e)
+        var exposureStamp = 0
         var lastShadowRef: Shadow? = null
-        var lastEpochBucket = Long.MIN_VALUE
+        var lastCacheKey = Long.MIN_VALUE
 
         fun beginRun(): Int {
             heapSize = 0
@@ -196,16 +220,16 @@ private constructor(
             return next
         }
 
-        fun prepareSunCache(shadow: Shadow, epochBucket: Long) {
-            if (lastShadowRef === shadow && lastEpochBucket == epochBucket && sunStamp > 0) return
+        fun prepareExposureCache(shadow: Shadow, cacheKey: Long) {
+            if (lastShadowRef === shadow && lastCacheKey == cacheKey && exposureStamp > 0) return
             lastShadowRef = shadow
-            lastEpochBucket = epochBucket
-            var next = sunStamp + 1
+            lastCacheKey = cacheKey
+            var next = exposureStamp + 1
             if (next == Int.MAX_VALUE) {
-                edgeSunStamp.fill(0)
+                edgeExposureStamp.fill(0)
                 next = 1
             }
-            sunStamp = next
+            exposureStamp = next
         }
 
         fun push(node: Int, f: Double) {
@@ -299,7 +323,7 @@ private constructor(
         return bestNode
     }
 
-    private fun sampleSunCode(code: Int): Double =
+    private fun sampleExposureCode(code: Int): Double =
         when (code) {
             1 -> 0.0
             2 -> 0.12
@@ -307,56 +331,158 @@ private constructor(
             else -> 1.0
         }
 
-    private fun edgeSunFraction(
+    private fun sampleBestSidewalk(
+        lon: Double,
+        lat: Double,
+        offLon: Double,
+        offLat: Double,
+        checkSidewalks: Boolean,
+        ray: Sun,
+        shadow: Shadow,
+        personHeightM: Double,
+    ): Double {
+        if (!checkSidewalks) {
+            return sampleExposureCode(shadow.sampleCover(lon, lat, ray, personHeightM))
+        }
+        val left = sampleExposureCode(shadow.sampleCover(lon + offLon, lat + offLat, ray, personHeightM))
+        val right = sampleExposureCode(shadow.sampleCover(lon - offLon, lat - offLat, ray, personHeightM))
+        return min(left, right)
+    }
+
+    private fun edgeExposureFraction(
         edgeIdx: Int,
         fromNode: Int,
-        sun: Sun,
+        ray: Sun,
         shadow: Shadow,
+        personHeightM: Double,
+        seasonMode: SeasonMode,
+        windFactor: Double,
         ws: SearchWorkspace,
     ): Double {
-        if (ws.edgeSunStamp[edgeIdx] == ws.sunStamp) {
-            return ws.edgeSun[edgeIdx].toDouble()
+        if (ws.edgeExposureStamp[edgeIdx] == ws.exposureStamp) {
+            return ws.edgeExposure[edgeIdx].toDouble()
         }
         val toNode = edgeTo[edgeIdx]
+        val flags = edgeFlags[edgeIdx].toInt() and 0xFF
+        val checkSidewalks = (flags and EDGE_FLAG_FOOTWAY) == 0
+
+        val uLon = nodeLon[fromNode].toDouble()
+        val uLat = nodeLat[fromNode].toDouble()
+        val vLon = nodeLon[toNode].toDouble()
+        val vLat = nodeLat[toNode].toDouble()
+
+        var offLon = 0.0
+        var offLat = 0.0
+        if (checkSidewalks) {
+            val dxM = (vLon - uLon) * 81600.0
+            val dyM = (vLat - uLat) * 111100.0
+            val dist = hypot(dxM, dyM)
+            if (dist > 0.5) {
+                val invD = SIDEWALK_OFFSET_M / dist
+                offLon = (-dyM * invD) / 81600.0
+                offLat = (dxM * invD) / 111100.0
+            }
+        }
+
         val gStart = edgeGeomStart[edgeIdx]
         val gEnd = edgeGeomStart[edgeIdx + 1]
         val midCount = gEnd - gStart
 
-        val sunFrac: Double
+        val baseExposure: Double
         if (midCount == 0) {
-            val uLon = nodeLon[fromNode].toDouble()
-            val uLat = nodeLat[fromNode].toDouble()
-            val vLon = nodeLon[toNode].toDouble()
-            val vLat = nodeLat[toNode].toDouble()
-            if (edgeLen[edgeIdx] <= 38f) {
-                sunFrac =
-                    sampleSunCode(shadow.sampleCover((uLon + vLon) * 0.5, (uLat + vLat) * 0.5, sun))
+            if (edgeLen[edgeIdx] <= 42f) {
+                baseExposure =
+                    sampleBestSidewalk(
+                        (uLon + vLon) * 0.5,
+                        (uLat + vLat) * 0.5,
+                        offLon,
+                        offLat,
+                        checkSidewalks,
+                        ray,
+                        shadow,
+                        personHeightM,
+                    )
             } else {
-                val s1 = sampleSunCode(shadow.sampleCover(uLon + (vLon - uLon) * 0.25, uLat + (vLat - uLat) * 0.25, sun))
-                val s2 = sampleSunCode(shadow.sampleCover((uLon + vLon) * 0.5, (uLat + vLat) * 0.5, sun))
-                val s3 = sampleSunCode(shadow.sampleCover(uLon + (vLon - uLon) * 0.75, uLat + (vLat - uLat) * 0.75, sun))
-                sunFrac = (s1 + s2 + s3) / 3.0
+                val s1 =
+                    sampleBestSidewalk(
+                        uLon + (vLon - uLon) * 0.33,
+                        uLat + (vLat - uLat) * 0.33,
+                        offLon,
+                        offLat,
+                        checkSidewalks,
+                        ray,
+                        shadow,
+                        personHeightM,
+                    )
+                val s2 =
+                    sampleBestSidewalk(
+                        uLon + (vLon - uLon) * 0.67,
+                        uLat + (vLat - uLat) * 0.67,
+                        offLon,
+                        offLat,
+                        checkSidewalks,
+                        ray,
+                        shadow,
+                        personHeightM,
+                    )
+                baseExposure = (s1 + s2) * 0.5
             }
         } else {
             val midIdx = gStart + (midCount ushr 1)
-            if (edgeLen[edgeIdx] <= 42f) {
-                sunFrac =
-                    sampleSunCode(
-                        shadow.sampleCover(geomLon[midIdx].toDouble(), geomLat[midIdx].toDouble(), sun)
+            if (edgeLen[edgeIdx] <= 44f) {
+                baseExposure =
+                    sampleBestSidewalk(
+                        geomLon[midIdx].toDouble(),
+                        geomLat[midIdx].toDouble(),
+                        offLon,
+                        offLat,
+                        checkSidewalks,
+                        ray,
+                        shadow,
+                        personHeightM,
                     )
             } else {
-                val q1 = gStart + (midCount / 4)
-                val q3 = gStart + ((midCount * 3) / 4).coerceAtMost(midCount - 1)
-                val s1 = sampleSunCode(shadow.sampleCover(geomLon[q1].toDouble(), geomLat[q1].toDouble(), sun))
-                val s2 = sampleSunCode(shadow.sampleCover(geomLon[midIdx].toDouble(), geomLat[midIdx].toDouble(), sun))
-                val s3 = sampleSunCode(shadow.sampleCover(geomLon[q3].toDouble(), geomLat[q3].toDouble(), sun))
-                sunFrac = (s1 + s2 + s3) / 3.0
+                val q1 = gStart + (midCount / 3)
+                val q2 = gStart + ((midCount * 2) / 3).coerceAtMost(midCount - 1)
+                val s1 =
+                    sampleBestSidewalk(
+                        geomLon[q1].toDouble(),
+                        geomLat[q1].toDouble(),
+                        offLon,
+                        offLat,
+                        checkSidewalks,
+                        ray,
+                        shadow,
+                        personHeightM,
+                    )
+                val s2 =
+                    sampleBestSidewalk(
+                        geomLon[q2].toDouble(),
+                        geomLat[q2].toDouble(),
+                        offLon,
+                        offLat,
+                        checkSidewalks,
+                        ray,
+                        shadow,
+                        personHeightM,
+                    )
+                baseExposure = (s1 + s2) * 0.5
             }
         }
 
-        ws.edgeSun[edgeIdx] = sunFrac.toFloat()
-        ws.edgeSunStamp[edgeIdx] = ws.sunStamp
-        return sunFrac
+        val exposure =
+            if (seasonMode == SeasonMode.WINTER) {
+                var winterCost = baseExposure * windFactor
+                if ((flags and EDGE_FLAG_STEPS) != 0) winterCost += 0.45
+                if ((flags and EDGE_FLAG_ARTERIAL) != 0) winterCost += 0.22 * windFactor
+                winterCost
+            } else {
+                baseExposure
+            }
+
+        ws.edgeExposure[edgeIdx] = exposure.toFloat()
+        ws.edgeExposureStamp[edgeIdx] = ws.exposureStamp
+        return exposure
     }
 
     private class RawPath(
@@ -369,8 +495,11 @@ private constructor(
         start: Int,
         goal: Int,
         alpha: Double,
-        sun: Sun,
+        ray: Sun,
         shadow: Shadow,
+        personHeightM: Double,
+        seasonMode: SeasonMode,
+        windFactor: Double,
         maxRealSec: Double,
         ws: SearchWorkspace,
         checkCancelled: () -> Unit,
@@ -438,7 +567,19 @@ private constructor(
                     if (alpha == 0.0) {
                         sec
                     } else {
-                        sec * (1.0 + alpha * edgeSunFraction(e, u, sun, shadow, ws))
+                        sec *
+                            (1.0 +
+                                alpha *
+                                    edgeExposureFraction(
+                                        e,
+                                        u,
+                                        ray,
+                                        shadow,
+                                        personHeightM,
+                                        seasonMode,
+                                        windFactor,
+                                        ws,
+                                    ))
                     }
                 val candG = curG + stepCost
                 if (ws.openStamp[v] != stamp || candG < ws.gScore[v]) {
@@ -500,6 +641,10 @@ private constructor(
         epoch: Long,
         shadow: Shadow,
         checkCancelled: () -> Unit,
+        personHeightM: Double,
+        seasonMode: SeasonMode,
+        windFromDeg: Double,
+        windSpeedMs: Double,
     ): List<Walk> {
         checkCancelled()
         val directM = a.distance(b)
@@ -517,10 +662,25 @@ private constructor(
         val ws = workspaces.get()!!
         val midLon = (a.lon + b.lon) * 0.5
         val midLat = (a.lat + b.lat) * 0.5
-        val sun = sunAt(midLon, midLat, epoch)
+        val ray =
+            if (seasonMode == SeasonMode.WINTER) windRay(windFromDeg)
+            else sunAt(midLon, midLat, epoch)
+        val windFactor = (windSpeedMs / 5.0).coerceIn(0.65, 1.75)
 
-        val fastRaw = runAStar(startNode, goalNode, 0.0, sun, shadow, 0.0, ws, checkCancelled)
-            ?: return emptyList()
+        val fastRaw =
+            runAStar(
+                startNode,
+                goalNode,
+                0.0,
+                ray,
+                shadow,
+                personHeightM,
+                seasonMode,
+                windFactor,
+                0.0,
+                ws,
+                checkCancelled,
+            ) ?: return emptyList()
 
         val uniquePaths = ArrayList<RawPath>(6)
         val seenHashes = HashSet<Int>(8)
@@ -537,13 +697,40 @@ private constructor(
 
         addIfUnique(fastRaw)
 
-        if (sun.slope > 0.05) {
-            ws.prepareSunCache(shadow, epoch / 300L)
+        val shouldExploreComfort =
+            seasonMode == SeasonMode.WINTER || ray.slope > 0.05
+        if (shouldExploreComfort) {
+            val heightBucket = (personHeightM * 20.0).roundToLong() and 0xFFL
+            val timeOrWindBucket =
+                if (seasonMode == SeasonMode.WINTER) {
+                    val degB = ((((windFromDeg % 360.0) + 360.0) % 360.0) / 10.0).roundToLong() and 0x3FL
+                    val spdB = (windFactor * 10.0).roundToLong() and 0x3FL
+                    (degB shl 6) or spdB
+                } else {
+                    (epoch / 300L) and 0xFFFFFFFFFFFFL
+                }
+            val cacheKey =
+                (seasonMode.ordinal.toLong() shl 60) or
+                    (heightBucket shl 52) or
+                    timeOrWindBucket
+            ws.prepareExposureCache(shadow, cacheKey)
             val maxRealSec = fastRaw.seconds * 1.55 + 20.0
             for (alpha in SHADE_ALPHAS) {
                 checkCancelled()
                 val cand =
-                    runAStar(startNode, goalNode, alpha, sun, shadow, maxRealSec, ws, checkCancelled)
+                    runAStar(
+                        startNode,
+                        goalNode,
+                        alpha,
+                        ray,
+                        shadow,
+                        personHeightM,
+                        seasonMode,
+                        windFactor,
+                        maxRealSec,
+                        ws,
+                        checkCancelled,
+                    )
                 if (cand != null) {
                     addIfUnique(cand)
                 }

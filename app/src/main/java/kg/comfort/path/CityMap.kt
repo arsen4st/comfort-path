@@ -34,6 +34,9 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -97,11 +100,17 @@ internal fun CityMap(
     onFit: () -> Unit,
     onPoint: (Point) -> Unit,
     modifier: Modifier,
+    visibleShadows: List<List<Point>> = emptyList(),
+    epoch: Long = 0L,
+    seasonMode: SeasonMode = SeasonMode.SUMMER,
+    windFromDeg: Double = 315.0,
+    onViewportChanged: (Double, Double, Double, Double, Double) -> Unit = { _, _, _, _, _ -> },
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentPointCallback by rememberUpdatedState(onPoint)
     val currentOnFit by rememberUpdatedState(onFit)
+    val currentOnViewportChanged by rememberUpdatedState(onViewportChanged)
     val mapView =
         remember(context) {
             MapView(context).apply {
@@ -114,6 +123,7 @@ internal fun CityMap(
     var retry by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
     var mapHeight by remember { mutableIntStateOf(0) }
+    var viewportState by remember { mutableStateOf<DoubleArray?>(null) }
     val disposedRef = remember(mapView) { booleanArrayOf(false) }
     val styleTokenRef = remember(mapView) { intArrayOf(0) }
     val fastOnTopRef = remember(mapView) { arrayOf<Any?>(null, false) }
@@ -170,6 +180,18 @@ internal fun CityMap(
                         camera.zoom = position.zoom
                         camera.bearing = position.bearing
                         camera.tilt = position.tilt
+                    }
+                    runCatching { instance.projection.visibleRegion.latLngBounds }.getOrNull()?.let { b ->
+                        val arr =
+                            doubleArrayOf(
+                                b.longitudeWest,
+                                b.longitudeEast,
+                                b.latitudeSouth,
+                                b.latitudeNorth,
+                                position.zoom,
+                            )
+                        viewportState = arr
+                        currentOnViewportChanged(arr[0], arr[1], arr[2], arr[3], arr[4])
                     }
                 }
                 instance.addOnMapClickListener {
@@ -232,6 +254,25 @@ internal fun CityMap(
                         lineDasharray(arrayOf(4f, 3f)),
                     )
             )
+            loaded.addSource(GeoJsonSource("building-shadows"))
+            loaded.addLayer(
+                FillLayer("building-shadows-fill", "building-shadows")
+                    .withProperties(
+                        fillColor(if (dark) "#06080d" else "#16202a"),
+                        fillOpacity(if (dark) 0.50f else 0.24f),
+                    )
+            )
+            loaded.addSource(GeoJsonSource("field-rays"))
+            loaded.addLayer(
+                LineLayer("field-rays-line", "field-rays")
+                    .withProperties(
+                        lineCap("round"),
+                        lineJoin("round"),
+                        lineColor(if (dark) "#e07a38" else "#c2571a"),
+                        lineWidth(2.1f),
+                        lineOpacity(if (dark) 0.65f else 0.55f),
+                    )
+            )
             loaded.addSource(GeoJsonSource("fast"))
             loaded.addSource(GeoJsonSource("shade"))
             loaded.addLayer(routeLayer("fast", "fast-outline"))
@@ -265,6 +306,19 @@ internal fun CityMap(
             style = loaded
             failed = false
             android.os.Trace.endSection()
+            runCatching { instance.projection.visibleRegion.latLngBounds }.getOrNull()?.let { b ->
+                val z = instance.cameraPosition.zoom
+                val arr =
+                    doubleArrayOf(
+                        b.longitudeWest,
+                        b.longitudeEast,
+                        b.latitudeSouth,
+                        b.latitudeNorth,
+                        z,
+                    )
+                viewportState = arr
+                currentOnViewportChanged(arr[0], arr[1], arr[2], arr[3], arr[4])
+            }
         }
         delay(12000)
         if (!disposedRef[0] && styleTokenRef[0] == token && style == null) failed = true
@@ -279,6 +333,52 @@ internal fun CityMap(
         activeStyle
             .getSourceAs<GeoJsonSource>("destination")
             ?.setGeoJson(GeoPoint.fromLngLat(to.point.lon, to.point.lat))
+    }
+
+    LaunchedEffect(style, visibleShadows) {
+        val activeStyle = style ?: return@LaunchedEffect
+        val geo =
+            if (visibleShadows.isEmpty()) EMPTY_COLLECTION
+            else withContext(Dispatchers.Default) { shadowPolygonsGeoJson(visibleShadows) }
+        withContext(Dispatchers.Main.immediate) {
+            if (disposedRef[0] || style !== activeStyle || !activeStyle.isFullyLoaded) {
+                return@withContext
+            }
+            activeStyle.getSourceAs<GeoJsonSource>("building-shadows")?.setGeoJson(geo)
+        }
+    }
+
+    LaunchedEffect(style, viewportState, epoch, seasonMode, windFromDeg, dark) {
+        val activeStyle = style ?: return@LaunchedEffect
+        val vp = viewportState ?: return@LaunchedEffect
+        val geo =
+            withContext(Dispatchers.Default) {
+                fieldRaysGeoJson(
+                    minLon = vp[0],
+                    maxLon = vp[1],
+                    minLat = vp[2],
+                    maxLat = vp[3],
+                    zoom = vp[4],
+                    epoch = epoch,
+                    seasonMode = seasonMode,
+                    windFromDeg = windFromDeg,
+                )
+            }
+        val rayColor =
+            if (seasonMode == SeasonMode.WINTER) {
+                if (dark) "#6eb5e5" else "#23689b"
+            } else {
+                if (dark) "#e07a38" else "#c2571a"
+            }
+        withContext(Dispatchers.Main.immediate) {
+            if (disposedRef[0] || style !== activeStyle || !activeStyle.isFullyLoaded) {
+                return@withContext
+            }
+            activeStyle
+                .getLayerAs<LineLayer>("field-rays-line")
+                ?.setProperties(lineColor(rayColor))
+            activeStyle.getSourceAs<GeoJsonSource>("field-rays")?.setGeoJson(geo)
+        }
     }
 
     LaunchedEffect(style, fastPoints, shadePoints) {
@@ -648,4 +748,112 @@ private fun geometry(points: List<Point>?): FeatureCollection {
         geoPoints.add(GeoPoint.fromLngLat(p.lon, p.lat))
     }
     return FeatureCollection.fromFeature(Feature.fromGeometry(LineString.fromLngLats(geoPoints)))
+}
+
+private fun shadowPolygonsGeoJson(polygons: List<List<Point>>): FeatureCollection {
+    if (polygons.isEmpty()) return EMPTY_COLLECTION
+    val features = ArrayList<Feature>(polygons.size)
+    for (ring in polygons) {
+        if (ring.size < 4) continue
+        val pts = ArrayList<GeoPoint>(ring.size)
+        for (p in ring) pts.add(GeoPoint.fromLngLat(p.lon, p.lat))
+        features.add(Feature.fromGeometry(Polygon.fromLngLats(listOf(pts))))
+    }
+    return FeatureCollection.fromFeatures(features)
+}
+
+/**
+ * Generates a clean 3x3 directional arrow field across the visible map viewport showing either
+ * the direction sunlight travels (and casts shadows) in Summer, or the wind direction in Winter.
+ */
+private fun fieldRaysGeoJson(
+    minLon: Double,
+    maxLon: Double,
+    minLat: Double,
+    maxLat: Double,
+    zoom: Double,
+    epoch: Long,
+    seasonMode: SeasonMode,
+    windFromDeg: Double,
+): FeatureCollection {
+    if (zoom < 12.8) return EMPTY_COLLECTION
+    val spanLon = maxLon - minLon
+    val spanLat = maxLat - minLat
+    if (spanLon <= 1e-6 || spanLat <= 1e-6) return EMPTY_COLLECTION
+
+    val midLon = (minLon + maxLon) * 0.5
+    val midLat = (minLat + maxLat) * 0.5
+
+    // Flow direction vector in meters (unit vector):
+    // In Summer: sun rays travel FROM sun TO ground => (-sun.east, -sun.north)
+    // In Winter: wind travels FROM windFromDeg => (-upwindEast, -upwindNorth)
+    val dirX: Double
+    val dirY: Double
+    if (seasonMode == SeasonMode.WINTER) {
+        val w = windRay(windFromDeg)
+        dirX = -w.east
+        dirY = -w.north
+    } else {
+        if (epoch <= 0L) return EMPTY_COLLECTION
+        val s = sunAt(midLon, midLat, epoch)
+        if (s.slope <= 0.08) return EMPTY_COLLECTION
+        dirX = -s.east
+        dirY = -s.north
+    }
+
+    val spanXM = spanLon * 81600.0
+    val spanYM = spanLat * 111100.0
+    val arrowLenM = (min(spanXM, spanYM) * 0.095).coerceIn(18.0, 240.0)
+    val headLenM = arrowLenM * 0.34
+    val halfLenM = arrowLenM * 0.5
+    val wingAngle = Math.toRadians(150.0)
+    val cosW = cos(wingAngle)
+    val sinW = sin(wingAngle)
+
+    // Wing directions rotated ±150 deg from dir
+    val w1X = dirX * cosW - dirY * sinW
+    val w1Y = dirX * sinW + dirY * cosW
+    val w2X = dirX * cosW + dirY * sinW
+    val w2Y = -dirX * sinW + dirY * cosW
+
+    val features = ArrayList<Feature>(18)
+    val fracSteps = doubleArrayOf(0.24, 0.50, 0.76)
+    for (fx in fracSteps) {
+        for (fy in fracSteps) {
+            val cLon = minLon + spanLon * fx
+            val cLat = minLat + spanLat * fy
+            val startLon = cLon - (dirX * halfLenM) / 81600.0
+            val startLat = cLat - (dirY * halfLenM) / 111100.0
+            val tipLon = cLon + (dirX * halfLenM) / 81600.0
+            val tipLat = cLat + (dirY * halfLenM) / 111100.0
+
+            val leftLon = tipLon + (w1X * headLenM) / 81600.0
+            val leftLat = tipLat + (w1Y * headLenM) / 111100.0
+            val rightLon = tipLon + (w2X * headLenM) / 81600.0
+            val rightLat = tipLat + (w2Y * headLenM) / 111100.0
+
+            features.add(
+                Feature.fromGeometry(
+                    LineString.fromLngLats(
+                        listOf(
+                            GeoPoint.fromLngLat(startLon, startLat),
+                            GeoPoint.fromLngLat(tipLon, tipLat),
+                        )
+                    )
+                )
+            )
+            features.add(
+                Feature.fromGeometry(
+                    LineString.fromLngLats(
+                        listOf(
+                            GeoPoint.fromLngLat(leftLon, leftLat),
+                            GeoPoint.fromLngLat(tipLon, tipLat),
+                            GeoPoint.fromLngLat(rightLon, rightLat),
+                        )
+                    )
+                )
+            )
+        }
+    }
+    return FeatureCollection.fromFeatures(features)
 }

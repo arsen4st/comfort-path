@@ -100,6 +100,61 @@ interface Photon {
     ): Hits
 }
 
+data class WeatherCurrent(
+    val temperature_2m: Double? = null,
+    val apparent_temperature: Double? = null,
+    val wind_speed_10m: Double? = null,
+    val wind_direction_10m: Double? = null,
+    val cloud_cover: Double? = null,
+    val snowfall: Double? = null,
+    val rain: Double? = null,
+)
+
+data class WeatherResponse(val current: WeatherCurrent? = null)
+
+interface OpenMeteoWeather {
+    @GET("v1/forecast")
+    suspend fun current(
+        @Param("latitude") lat: Double = 42.8746,
+        @Param("longitude") lon: Double = 74.5698,
+        @Param("current")
+        fields: String =
+            "temperature_2m,apparent_temperature,wind_speed_10m,wind_direction_10m,cloud_cover,snowfall,rain",
+        @Param("wind_speed_unit") windUnit: String = "ms",
+    ): WeatherResponse
+}
+
+data class AirQualityCurrent(
+    val pm2_5: Double? = null,
+    val european_aqi: Double? = null,
+    val uv_index: Double? = null,
+)
+
+data class AirQualityResponse(val current: AirQualityCurrent? = null)
+
+interface OpenMeteoAirQuality {
+    @GET("v1/air-quality")
+    suspend fun current(
+        @Param("latitude") lat: Double = 42.8746,
+        @Param("longitude") lon: Double = 74.5698,
+        @Param("current") fields: String = "pm2_5,european_aqi,uv_index",
+    ): AirQualityResponse
+}
+
+data class BishkekWeather(
+    val tempC: Double,
+    val feelsLikeC: Double,
+    val windSpeedMs: Double,
+    val windFromDeg: Double,
+    val cloudCoverPct: Int,
+    val snowfallMm: Double,
+    val rainMm: Double,
+    val pm25: Double? = null,
+    val europeanAqi: Int? = null,
+    val uvIndex: Double? = null,
+    val fetchedAtMs: Long = System.currentTimeMillis(),
+)
+
 data class Hit(val label: String, val point: Point)
 
 val Context.preferences by preferencesDataStore("settings")
@@ -132,7 +187,24 @@ class AssetOfflineRouteEngine(private val ctx: Context) : OfflineRouteEngine {
         epoch: Long,
         shadow: Shadow,
         checkCancelled: () -> Unit,
-    ): List<Walk> = router?.plan(a, b, epoch, shadow, checkCancelled).orEmpty()
+        personHeightM: Double,
+        seasonMode: SeasonMode,
+        windFromDeg: Double,
+        windSpeedMs: Double,
+    ): List<Walk> =
+        router
+            ?.plan(
+                a = a,
+                b = b,
+                epoch = epoch,
+                shadow = shadow,
+                checkCancelled = checkCancelled,
+                personHeightM = personHeightM,
+                seasonMode = seasonMode,
+                windFromDeg = windFromDeg,
+                windSpeedMs = windSpeedMs,
+            )
+            .orEmpty()
 }
 
 class Repository(
@@ -142,6 +214,8 @@ class Repository(
     private val photon: Photon,
     private val gson: Gson = Gson(),
     private val offlineRouter: OfflineRouteEngine? = null,
+    private val weatherApi: OpenMeteoWeather? = null,
+    private val airQualityApi: OpenMeteoAirQuality? = null,
 ) {
     private val restoredCache = ConcurrentHashMap<Int, Pair<String, Walk>>()
 
@@ -183,6 +257,9 @@ class Repository(
     }
 
     val darkKey = booleanPreferencesKey("dark")
+    val personHeightKey = intPreferencesKey("person_height_cm")
+    val seasonModeKey = stringPreferencesKey("season_mode")
+
     private val prefsFlow by lazy {
         ctx.preferences.data.catch { e ->
             if (e is java.io.IOException) emit(emptyPreferences()) else throw e
@@ -191,6 +268,12 @@ class Repository(
     val dark by lazy { prefsFlow.map { it[darkKey] } }
     val darkTheme by lazy { prefsFlow.map { it[darkKey] ?: true } }
     val refreshed by lazy { prefsFlow.map { it[longPreferencesKey("refreshed")] } }
+    val personHeightCm by lazy { prefsFlow.map { (it[personHeightKey] ?: 190).coerceIn(140, 220) } }
+    val seasonMode by lazy {
+        prefsFlow.map {
+            if (it[seasonModeKey] == SeasonMode.WINTER.name) SeasonMode.WINTER else SeasonMode.SUMMER
+        }
+    }
 
     suspend fun refresh() {
         seed()
@@ -203,13 +286,67 @@ class Repository(
         ctx.preferences.edit { it[darkKey] = value }
     }
 
+    suspend fun savePersonHeightCm(cm: Int) {
+        ctx.preferences.edit { it[personHeightKey] = cm.coerceIn(140, 220) }
+    }
+
+    suspend fun saveSeasonMode(mode: SeasonMode) {
+        ctx.preferences.edit { it[seasonModeKey] = mode.name }
+    }
+
+    @Volatile private var cachedWeather: BishkekWeather? = null
+
+    suspend fun weather(force: Boolean = false): BishkekWeather? =
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val existing = cachedWeather
+            if (!force && existing != null && now - existing.fetchedAtMs < 10 * 60 * 1000L) {
+                return@withContext existing
+            }
+            val wApi = weatherApi ?: return@withContext existing
+            val aqApi = airQualityApi
+            coroutineScope {
+                val wDef = async { runCatching { wApi.current().current }.getOrNull() }
+                val aqDef = async { runCatching { aqApi?.current()?.current }.getOrNull() }
+                val w = wDef.await() ?: return@coroutineScope existing
+                val aq = aqDef.await()
+                val temp = w.temperature_2m ?: return@coroutineScope existing
+                BishkekWeather(
+                    tempC = temp,
+                    feelsLikeC = w.apparent_temperature ?: temp,
+                    windSpeedMs = (w.wind_speed_10m ?: 0.0).coerceAtLeast(0.0),
+                    windFromDeg = w.wind_direction_10m ?: 315.0,
+                    cloudCoverPct = (w.cloud_cover ?: 0.0).toInt().coerceIn(0, 100),
+                    snowfallMm = (w.snowfall ?: 0.0).coerceAtLeast(0.0),
+                    rainMm = (w.rain ?: 0.0).coerceAtLeast(0.0),
+                    pm25 = aq?.pm2_5,
+                    europeanAqi = aq?.european_aqi?.toInt(),
+                    uvIndex = aq?.uv_index,
+                    fetchedAtMs = now,
+                ).also { cachedWeather = it }
+            }
+        }
+
     private data class CandidateKey(val from: Point, val to: Point, val costing: String)
 
-    private data class OfflineKey(val from: Point, val to: Point, val epochBucket: Long)
+    private data class OfflineKey(
+        val from: Point,
+        val to: Point,
+        val bucket: Long,
+        val heightCm: Int,
+        val seasonMode: SeasonMode,
+        val windDegBucket: Int,
+    )
 
     private class Candidates(val walks: List<Walk>)
 
-    private data class EvaluationKey(val candidates: Candidates, val departure: Long)
+    private data class EvaluationKey(
+        val candidates: Candidates,
+        val departure: Long,
+        val heightCm: Int,
+        val seasonMode: SeasonMode,
+        val windDegBucket: Int,
+    )
 
     private data class AddressEntry(
         val hit: Hit,
@@ -471,8 +608,38 @@ class Repository(
         return if (local.isNotEmpty()) local else searchRemote(q)
     }
 
-    suspend fun rescore(walks: List<Walk>, epoch: Long, requestId: Int = 0): List<Walk> {
+    suspend fun projectShadows(
+        minLon: Double,
+        maxLon: Double,
+        minLat: Double,
+        maxLat: Double,
+        epoch: Long,
+        personHeightM: Double = DEFAULT_PERSON_HEIGHT_M,
+        maxPolygons: Int = 360,
+    ): List<List<Point>> =
+        withContext(Dispatchers.Default) {
+            shadows.projectVisibleShadows(
+                minLon = minLon,
+                maxLon = maxLon,
+                minLat = minLat,
+                maxLat = maxLat,
+                epoch = epoch,
+                personHeightM = personHeightM,
+                maxPolygons = maxPolygons,
+            )
+        }
+
+    suspend fun rescore(
+        walks: List<Walk>,
+        epoch: Long,
+        requestId: Int = 0,
+        personHeightM: Double = DEFAULT_PERSON_HEIGHT_M,
+        seasonMode: SeasonMode = SeasonMode.SUMMER,
+        windFromDeg: Double = 315.0,
+        checkSidewalks: Boolean = true,
+    ): List<Walk> {
         if (walks.isEmpty()) return emptyList()
+        val fixedRay = if (seasonMode == SeasonMode.WINTER) windRay(windFromDeg) else null
         val asyncTrace = requestId != 0 && android.os.Build.VERSION.SDK_INT >= 29
         if (asyncTrace) android.os.Trace.beginAsyncSection("route shade", requestId)
         val result =
@@ -481,14 +648,30 @@ class Repository(
                     val engine = shadows
                     if (walks.size <= 1) {
                         val context = currentCoroutineContext()
-                        walks.map { engine.score(it, epoch, context::ensureActive) }
+                        walks.map {
+                            engine.score(
+                                w = it,
+                                start = epoch,
+                                checkCancelled = context::ensureActive,
+                                personHeightM = personHeightM,
+                                checkSidewalks = checkSidewalks,
+                                fixedRay = fixedRay,
+                            )
+                        }
                     } else {
                         coroutineScope {
                             walks
                                 .map { walk ->
                                     async {
                                         val ctx = currentCoroutineContext()
-                                        engine.score(walk, epoch, ctx::ensureActive)
+                                        engine.score(
+                                            w = walk,
+                                            start = epoch,
+                                            checkCancelled = ctx::ensureActive,
+                                            personHeightM = personHeightM,
+                                            checkSidewalks = checkSidewalks,
+                                            fixedRay = fixedRay,
+                                        )
                                     }
                                 }
                                 .awaitAll()
@@ -502,11 +685,28 @@ class Repository(
         return result
     }
 
-    suspend fun routes(a: Point, b: Point, epoch: Long, requestId: Int = 0): List<Walk> {
+    suspend fun routes(
+        a: Point,
+        b: Point,
+        epoch: Long,
+        requestId: Int = 0,
+        personHeightM: Double = DEFAULT_PERSON_HEIGHT_M,
+        seasonMode: SeasonMode = SeasonMode.SUMMER,
+        windFromDeg: Double = 315.0,
+        windSpeedMs: Double = 4.0,
+    ): List<Walk> {
         require(a.inside() && b.inside()) { "Выберите обе точки в пределах Бишкека" }
+        val heightCm = kotlin.math.round(personHeightM * 100.0).toInt()
+        val windDegBucket =
+            if (seasonMode == SeasonMode.WINTER) {
+                (((((windFromDeg % 360.0) + 360.0) % 360.0) / 10.0).toInt())
+            } else {
+                0
+            }
         val localEngine = offlineRouter
         if (localEngine != null) {
-            val oKey = OfflineKey(a, b, epoch / 300L)
+            val timeBucket = if (seasonMode == SeasonMode.WINTER) 0L else epoch / 300L
+            val oKey = OfflineKey(a, b, timeBucket, heightCm, seasonMode, windDegBucket)
             offlineEvaluations[oKey]?.let { return it }
             val asyncTrace = requestId != 0 && android.os.Build.VERSION.SDK_INT >= 29
             if (asyncTrace) android.os.Trace.beginAsyncSection("route offline", requestId)
@@ -514,24 +714,52 @@ class Repository(
                 try {
                     withContext(Dispatchers.Default) {
                         val ctx = currentCoroutineContext()
-                        localEngine.plan(a, b, epoch, shadows, ctx::ensureActive)
+                        localEngine.plan(
+                            a = a,
+                            b = b,
+                            epoch = epoch,
+                            shadow = shadows,
+                            checkCancelled = ctx::ensureActive,
+                            personHeightM = personHeightM,
+                            seasonMode = seasonMode,
+                            windFromDeg = windFromDeg,
+                            windSpeedMs = windSpeedMs,
+                        )
                     }
                 } finally {
                     if (asyncTrace) android.os.Trace.endAsyncSection("route offline", requestId)
                 }
             if (planned.isNotEmpty()) {
-                val scored = rescore(planned, epoch, requestId)
+                val scored =
+                    rescore(
+                        walks = planned,
+                        epoch = epoch,
+                        requestId = requestId,
+                        personHeightM = personHeightM,
+                        seasonMode = seasonMode,
+                        windFromDeg = windFromDeg,
+                        checkSidewalks = true,
+                    )
                 offlineEvaluations[oKey] = scored
                 return scored
             }
         }
         val key = CandidateKey(a, b, "pedestrian")
         val batch = candidates[key] ?: loadCandidates(key, requestId)
-        val evaluation = EvaluationKey(batch, epoch)
+        val evaluation = EvaluationKey(batch, epoch, heightCm, seasonMode, windDegBucket)
         evaluations[evaluation]?.let {
             return it
         }
-        val result = rescore(batch.walks, epoch, requestId)
+        val result =
+            rescore(
+                walks = batch.walks,
+                epoch = epoch,
+                requestId = requestId,
+                personHeightM = personHeightM,
+                seasonMode = seasonMode,
+                windFromDeg = windFromDeg,
+                checkSidewalks = true,
+            )
         evaluations[evaluation] = result
         return result
     }
@@ -635,6 +863,20 @@ object Services {
                 .addConverterFactory(GsonConverterFactory.create(gson))
                 .build()
                 .create(Photon::class.java)
+        val weatherApi =
+            Retrofit.Builder()
+                .baseUrl("https://api.open-meteo.com/")
+                .client(client)
+                .addConverterFactory(GsonConverterFactory.create(gson))
+                .build()
+                .create(OpenMeteoWeather::class.java)
+        val airQualityApi =
+            Retrofit.Builder()
+                .baseUrl("https://air-quality-api.open-meteo.com/")
+                .client(client)
+                .addConverterFactory(GsonConverterFactory.create(gson))
+                .build()
+                .create(OpenMeteoAirQuality::class.java)
         return Repository(
             Room.databaseBuilder(context, Cache::class.java, "city.db").build().catalog(),
             context,
@@ -642,6 +884,8 @@ object Services {
             photon,
             gson,
             offlineRouter,
+            weatherApi,
+            airQualityApi,
         )
     }
 }

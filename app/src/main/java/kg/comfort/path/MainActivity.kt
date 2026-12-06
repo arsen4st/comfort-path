@@ -117,10 +117,29 @@ class CityModel internal constructor(
     var limit by mutableIntStateOf(25)
     var minShade by mutableIntStateOf(0)
         private set
+    var seasonMode by mutableStateOf(SeasonMode.SUMMER)
+        private set
+    var personHeightCm by mutableIntStateOf(190)
+        private set
+    var weather by mutableStateOf<BishkekWeather?>(null)
+        private set
+    var windFromDegOverride by mutableStateOf<Double?>(null)
+        private set
+    var visibleShadows by mutableStateOf<List<List<Point>>>(emptyList())
+        private set
     var epoch by mutableLongStateOf(Instant.now().epochSecond)
     var message by mutableStateOf("")
     var searchMessage by mutableStateOf("")
         private set
+
+    val personHeightM: Double
+        get() = personHeightCm / 100.0
+
+    val effectiveWindFromDeg: Double
+        get() = windFromDegOverride ?: weather?.windFromDeg ?: 315.0
+
+    val effectiveWindSpeedMs: Double
+        get() = weather?.windSpeedMs ?: 4.0
 
     var routeFailed by mutableStateOf(false)
         private set
@@ -166,11 +185,36 @@ class CityModel internal constructor(
 
     private var searchJob: Job? = null
     private var routeJob: Job? = null
+    private var shadowJob: Job? = null
+    private var lastViewport: DoubleArray? = null
     private var operation = 0
 
     init {
         modelScope.launch { repo.seed() }
         modelScope.launch { repo.prewarm() }
+        modelScope.launch {
+            runCatching {
+                repo.personHeightCm.collect { savedCm ->
+                    if (personHeightCm != savedCm) {
+                        personHeightCm = savedCm
+                        refreshViewportShadows()
+                    }
+                }
+            }
+        }
+        modelScope.launch {
+            runCatching {
+                repo.seasonMode.collect { savedMode ->
+                    if (seasonMode != savedMode) {
+                        seasonMode = savedMode
+                        refreshViewportShadows()
+                    }
+                }
+            }
+        }
+        modelScope.launch {
+            weather = runCatching { repo.weather() }.getOrNull()
+        }
     }
 
     private fun invalidate(clearResult: Boolean = true) {
@@ -285,7 +329,93 @@ class CityModel internal constructor(
         val hasExisting = result != null
         val recalculate = busy || hasExisting
         epoch = time
+        refreshViewportShadows()
         if (recalculate) requestRoute(keepPreviousResult = hasExisting)
+    }
+
+    fun previewEpoch(time: Long) {
+        if (epoch == time) return
+        epoch = time
+        refreshViewportShadows()
+    }
+
+    fun commitPreviewEpoch() {
+        val hasExisting = result != null
+        if (busy || hasExisting) {
+            requestRoute(keepPreviousResult = hasExisting)
+        }
+    }
+
+    fun selectSeasonMode(mode: SeasonMode) {
+        if (seasonMode == mode) return
+        seasonMode = mode
+        modelScope.launch { runCatching { repo.saveSeasonMode(mode) } }
+        refreshViewportShadows()
+        val hasExisting = result != null
+        if (busy || hasExisting) {
+            requestRoute(keepPreviousResult = hasExisting)
+        }
+    }
+
+    fun selectPersonHeightCm(cm: Int) {
+        val clamped = cm.coerceIn(140, 220)
+        if (personHeightCm == clamped) return
+        personHeightCm = clamped
+        modelScope.launch { runCatching { repo.savePersonHeightCm(clamped) } }
+        refreshViewportShadows()
+        val hasExisting = result != null
+        if (busy || hasExisting) {
+            requestRoute(keepPreviousResult = hasExisting)
+        }
+    }
+
+    fun selectWindFromDeg(deg: Double?) {
+        if (windFromDegOverride == deg) return
+        windFromDegOverride = deg
+        val hasExisting = result != null
+        if (seasonMode == SeasonMode.WINTER && (busy || hasExisting)) {
+            requestRoute(keepPreviousResult = hasExisting)
+        }
+    }
+
+    fun updateViewportShadows(
+        minLon: Double,
+        maxLon: Double,
+        minLat: Double,
+        maxLat: Double,
+        zoom: Double,
+    ) {
+        lastViewport = doubleArrayOf(minLon, maxLon, minLat, maxLat, zoom)
+        refreshViewportShadows()
+    }
+
+    private fun refreshViewportShadows() {
+        val vp = lastViewport ?: return
+        val zoom = vp[4]
+        if (seasonMode == SeasonMode.WINTER || zoom < 14.0) {
+            shadowJob?.cancel()
+            if (visibleShadows.isNotEmpty()) visibleShadows = emptyList()
+            return
+        }
+        val curEpoch = epoch
+        val curHeightM = personHeightM
+        shadowJob?.cancel()
+        shadowJob =
+            modelScope.launch {
+                val polygons =
+                    runCatching {
+                        repo.projectShadows(
+                            minLon = vp[0],
+                            maxLon = vp[1],
+                            minLat = vp[2],
+                            maxLat = vp[3],
+                            epoch = curEpoch,
+                            personHeightM = curHeightM,
+                            maxPolygons = 380,
+                        )
+                    }.getOrDefault(emptyList())
+                visibleShadows = polygons
+            }
     }
 
     fun setDetour(value: Int) {
@@ -323,7 +453,16 @@ class CityModel internal constructor(
                 if (trace) android.os.Trace.beginAsyncSection("route total", requestId)
                 try {
                     val routes =
-                        repo.routes(input.from.point, input.to.point, input.departure, requestId)
+                        repo.routes(
+                            a = input.from.point,
+                            b = input.to.point,
+                            epoch = input.departure,
+                            requestId = requestId,
+                            personHeightM = personHeightM,
+                            seasonMode = seasonMode,
+                            windFromDeg = effectiveWindFromDeg,
+                            windSpeedMs = effectiveWindSpeedMs,
+                        )
                     if (operation == requestId) {
                         traceSection("route publish #$requestId") {
                             result = RouteResult(input, routes)
@@ -344,7 +483,14 @@ class CityModel internal constructor(
                     ) {
                         val local =
                             try {
-                                repo.rescore(previousWalks, input.departure, requestId)
+                                repo.rescore(
+                                    walks = previousWalks,
+                                    epoch = input.departure,
+                                    requestId = requestId,
+                                    personHeightM = personHeightM,
+                                    seasonMode = seasonMode,
+                                    windFromDeg = effectiveWindFromDeg,
+                                )
                             } catch (localError: Exception) {
                                 if (localError is CancellationException) throw localError
                                 null
@@ -352,7 +498,7 @@ class CityModel internal constructor(
                         if (local != null && operation == requestId) {
                             result = RouteResult(input, local)
                             routePresentationId++
-                            val hasShaded = comfortable(local, limit) != null
+                            val hasShaded = comfortable(local, limit, minShade) != null
                             showFast = if (!hasShaded) true else prevShowFast
                             routeFailed = false
                             message = "Нет сети · тень пересчитана локально"
@@ -995,6 +1141,111 @@ class MainActivity : ComponentActivity() {
                                                                         tokens.hairline,
                                                                 ),
                                                         )
+                                                    }
+                                                    Box(
+                                                        Modifier.fillMaxWidth()
+                                                            .padding(horizontal = 16.dp)
+                                                            .height(1.dp)
+                                                            .background(tokens.hairline)
+                                                    )
+                                                    Column(
+                                                        modifier =
+                                                            Modifier.fillMaxWidth()
+                                                                .padding(
+                                                                    horizontal = 16.dp,
+                                                                    vertical = 12.dp,
+                                                                ),
+                                                        verticalArrangement =
+                                                            Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Text(
+                                                            text =
+                                                                "Рост для полной тени · ${vm.personHeightCm} см",
+                                                            style =
+                                                                MaterialTheme.typography.bodyLarge,
+                                                            color = tokens.textPrimary,
+                                                        )
+                                                        Text(
+                                                            text =
+                                                                "Учитывается высота тени с запасом до макушки",
+                                                            style =
+                                                                MaterialTheme.typography.bodySmall,
+                                                            color = tokens.textSecondary,
+                                                        )
+                                                        Row(
+                                                            modifier =
+                                                                Modifier.fillMaxWidth()
+                                                                    .horizontalScroll(
+                                                                        rememberScrollState()
+                                                                    ),
+                                                            horizontalArrangement =
+                                                                Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            listOf(160, 175, 190, 200).forEach { cm
+                                                                ->
+                                                                LiquidGlassChip(
+                                                                    label = "$cm см",
+                                                                    selected =
+                                                                        vm.personHeightCm == cm,
+                                                                    onClick = {
+                                                                        vm.selectPersonHeightCm(cm)
+                                                                    },
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Box(
+                                                        Modifier.fillMaxWidth()
+                                                            .padding(horizontal = 16.dp)
+                                                            .height(1.dp)
+                                                            .background(tokens.hairline)
+                                                    )
+                                                    Column(
+                                                        modifier =
+                                                            Modifier.fillMaxWidth()
+                                                                .padding(
+                                                                    horizontal = 16.dp,
+                                                                    vertical = 12.dp,
+                                                                ),
+                                                        verticalArrangement =
+                                                            Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = "Направление ветра зимой",
+                                                            style =
+                                                                MaterialTheme.typography.bodyLarge,
+                                                            color = tokens.textPrimary,
+                                                        )
+                                                        Row(
+                                                            modifier =
+                                                                Modifier.fillMaxWidth()
+                                                                    .horizontalScroll(
+                                                                        rememberScrollState()
+                                                                    ),
+                                                            horizontalArrangement =
+                                                                Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            listOf(
+                                                                    null to "Авто",
+                                                                    0.0 to "С",
+                                                                    90.0 to "В",
+                                                                    180.0 to "Ю",
+                                                                    270.0 to "З",
+                                                                )
+                                                                .forEach { (deg, label) ->
+                                                                    LiquidGlassChip(
+                                                                        label = label,
+                                                                        selected =
+                                                                            vm.windFromDegOverride ==
+                                                                                deg,
+                                                                        onClick = {
+                                                                            vm.selectWindFromDeg(
+                                                                                deg
+                                                                            )
+                                                                        },
+                                                                    )
+                                                                }
+                                                        }
                                                     }
                                                     Box(
                                                         Modifier.fillMaxWidth()

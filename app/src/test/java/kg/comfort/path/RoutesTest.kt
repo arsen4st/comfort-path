@@ -253,4 +253,115 @@ class RoutesTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun personHeightRequiresHeadClearanceInShade() {
+        // Low wall 4.5 m tall just south of the walk (~5.5 m away)
+        val lowWall =
+            Obstacle(
+                listOf(
+                    listOf(74.599, 42.86992),
+                    listOf(74.602, 42.86992),
+                    listOf(74.602, 42.86995),
+                    listOf(74.599, 42.86995),
+                    listOf(74.599, 42.86992),
+                ),
+                4.5,
+                0.0,
+                false,
+            )
+        val engine = Shadow(listOf(lowWall))
+        val winterNoon = java.time.Instant.parse("2026-12-01T06:59:00Z").epochSecond
+        val atGround = engine.score(a, winterNoon, personHeightM = 0.0)
+        val for190cm = engine.score(a, winterNoon, personHeightM = 1.90)
+        assertTrue("Ground should be shaded by 4.5m wall at ~5.5m", atGround.shade > 0.9)
+        assertTrue(
+            "190cm tall person head should be exposed above low wall shadow",
+            for190cm.shade < atGround.shade - 0.5,
+        )
+    }
+
+    @Test
+    fun sidewalkEvaluationIdentifiesShadedSideOfStreet() {
+        // 15 m building just south of the right sidewalk (around lat 42.86990)
+        // Walk goes West -> East along lat 42.87000; right sidewalk is South (-5.5m -> ~42.86995),
+        // left sidewalk is North (+5.5m -> ~42.87005).
+        val southBlock =
+            Obstacle(
+                listOf(
+                    listOf(74.599, 42.86985),
+                    listOf(74.602, 42.86985),
+                    listOf(74.602, 42.86992),
+                    listOf(74.599, 42.86992),
+                    listOf(74.599, 42.86985),
+                ),
+                15.0,
+                0.0,
+                false,
+            )
+        val engine = Shadow(listOf(southBlock))
+        // Summer solar noon: sun high in South (slope ~ 2.5 -> 15m wall casts ~5.2m shadow for 1.9m person)
+        val summerNoon = java.time.Instant.parse("2026-06-21T07:00:00Z").epochSecond
+        val scored = engine.score(a, summerNoon, personHeightM = 1.90, checkSidewalks = true)
+        assertEquals("Right (south) sidewalk should be preferred", 1, scored.preferredSide)
+        assertTrue("Right sidewalk should have strong shade advantage", scored.sideAdvantage > 0.5)
+        assertTrue("Preferred sidewalk should be mostly shaded", scored.shade > 0.8)
+    }
+
+    @Test
+    fun winterWindRaySheltersDownwindFromBuilding() {
+        // 20 m tall building to the North-West of the walk
+        val nwBlock =
+            Obstacle(
+                listOf(
+                    listOf(74.599, 42.87008),
+                    listOf(74.602, 42.87008),
+                    listOf(74.602, 42.87018),
+                    listOf(74.599, 42.87018),
+                    listOf(74.599, 42.87008),
+                ),
+                20.0,
+                0.0,
+                false,
+            )
+        val engine = Shadow(listOf(nwBlock))
+        val midnight = java.time.Instant.parse("2026-12-15T18:00:00Z").epochSecond
+        val nwWind = engine.score(a, midnight, personHeightM = 1.90, fixedRay = windRay(350.0))
+        val southWind = engine.score(a, midnight, personHeightM = 1.90, fixedRay = windRay(180.0))
+        assertTrue("North wind should be blocked by north building", nwWind.shade > 0.85)
+        assertTrue("South wind should expose walk", southWind.shade < 0.1)
+        assertEquals("Wind shelter works at night (0 unknown)", 0.0, nwWind.unknown, 0.01)
+    }
+
+    @Test
+    fun projectVisibleShadowsProducesPolygonsInDaylightAndEmptyAtNight() {
+        val objectsFile = java.io.File("src/main/assets/objects.bin")
+        val engine = objectsFile.inputStream().use { Shadow.fromBinary(it) }
+        val noon = java.time.Instant.parse("2026-06-21T07:00:00Z").epochSecond
+        val midnight = java.time.Instant.parse("2026-06-21T18:00:00Z").epochSecond
+
+        val dayPolys =
+            engine.projectVisibleShadows(
+                minLon = 74.598,
+                maxLon = 74.610,
+                minLat = 42.872,
+                maxLat = 42.880,
+                epoch = noon,
+                personHeightM = 1.90,
+                maxPolygons = 200,
+            )
+        val nightPolys =
+            engine.projectVisibleShadows(
+                minLon = 74.598,
+                maxLon = 74.610,
+                minLat = 42.872,
+                maxLat = 42.880,
+                epoch = midnight,
+                personHeightM = 1.90,
+                maxPolygons = 200,
+            )
+        assertTrue("Expected >30 building shadow polygons in central Bishkek", dayPolys.size > 30)
+        assertTrue("Every shadow polygon must be closed with >=4 vertices", dayPolys.all { it.size >= 4 && it.first() == it.last() })
+        assertTrue("Night should produce zero solar shadows", nightPolys.isEmpty())
+    }
 }

@@ -37,9 +37,26 @@ object TestOfflineRoutingService {
                 epoch: Long,
                 shadow: Shadow,
                 checkCancelled: () -> Unit,
+                personHeightM: Double,
+                seasonMode: SeasonMode,
+                windFromDeg: Double,
+                windSpeedMs: Double,
             ): List<Walk> =
-                if (useRealOffline.get()) delegate.plan(a, b, epoch, shadow, checkCancelled)
-                else emptyList()
+                if (useRealOffline.get()) {
+                    delegate.plan(
+                        a = a,
+                        b = b,
+                        epoch = epoch,
+                        shadow = shadow,
+                        checkCancelled = checkCancelled,
+                        personHeightM = personHeightM,
+                        seasonMode = seasonMode,
+                        windFromDeg = windFromDeg,
+                        windSpeedMs = windSpeedMs,
+                    )
+                } else {
+                    emptyList()
+                }
         }
 }
 

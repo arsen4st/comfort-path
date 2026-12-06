@@ -14,8 +14,16 @@
 -keep class kg.comfort.path.Geometry { *; }
 -keep class kg.comfort.path.Feature { *; }
 -keep class kg.comfort.path.Hits { *; }
+-keep class kg.comfort.path.WeatherCurrent { *; }
+-keep class kg.comfort.path.WeatherResponse { *; }
+-keep class kg.comfort.path.AirQualityCurrent { *; }
+-keep class kg.comfort.path.AirQualityResponse { *; }
+-keep class kg.comfort.path.BishkekWeather { *; }
+-keep class kg.comfort.path.SeasonMode { *; }
 -keep interface kg.comfort.path.Router { *; }
 -keep interface kg.comfort.path.Photon { *; }
+-keep interface kg.comfort.path.OpenMeteoWeather { *; }
+-keep interface kg.comfort.path.OpenMeteoAirQuality { *; }
 -keep class kg.comfort.path.App { *; }
 -keep class kg.comfort.path.CatalogWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
