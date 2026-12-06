@@ -41,6 +41,7 @@ object TestOfflineRoutingService {
                 seasonMode: SeasonMode,
                 windFromDeg: Double,
                 windSpeedMs: Double,
+                quietMode: Boolean,
             ): List<Walk> =
                 if (useRealOffline.get()) {
                     delegate.plan(
@@ -53,6 +54,7 @@ object TestOfflineRoutingService {
                         seasonMode = seasonMode,
                         windFromDeg = windFromDeg,
                         windSpeedMs = windSpeedMs,
+                        quietMode = quietMode,
                     )
                 } else {
                     emptyList()

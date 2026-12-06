@@ -103,6 +103,7 @@ internal fun CityMap(
     modifier: Modifier,
     visibleShadows: List<List<Point>> = emptyList(),
     heatmapTracks: List<List<Point>> = emptyList(),
+    comfortPois: List<ComfortPoi> = emptyList(),
     friendPins: List<FriendPin> = emptyList(),
     epoch: Long = 0L,
     seasonMode: SeasonMode = SeasonMode.SUMMER,
@@ -287,6 +288,17 @@ internal fun CityMap(
                         lineOpacity(if (dark) 0.48f else 0.42f),
                     )
             )
+            loaded.addSource(GeoJsonSource("comfort-pois"))
+            loaded.addLayer(
+                CircleLayer("comfort-pois-dot", "comfort-pois")
+                    .withProperties(
+                        circleRadius(4.2f),
+                        circleColor(Expression.get("color")),
+                        circleStrokeColor(if (dark) "#0d0e10" else "#ffffff"),
+                        circleStrokeWidth(1.4f),
+                        circleOpacity(0.88f),
+                    )
+            )
             loaded.addSource(GeoJsonSource("fast"))
             loaded.addSource(GeoJsonSource("shade"))
             loaded.addLayer(routeLayer("fast", "fast-outline"))
@@ -390,6 +402,19 @@ internal fun CityMap(
                 return@withContext
             }
             activeStyle.getSourceAs<GeoJsonSource>("sport-heatmap")?.setGeoJson(geo)
+        }
+    }
+
+    LaunchedEffect(style, comfortPois) {
+        val activeStyle = style ?: return@LaunchedEffect
+        val geo =
+            if (comfortPois.isEmpty()) EMPTY_COLLECTION
+            else withContext(Dispatchers.Default) { comfortPoisGeoJson(comfortPois) }
+        withContext(Dispatchers.Main.immediate) {
+            if (disposedRef[0] || style !== activeStyle || !activeStyle.isFullyLoaded) {
+                return@withContext
+            }
+            activeStyle.getSourceAs<GeoJsonSource>("comfort-pois")?.setGeoJson(geo)
         }
     }
 
@@ -829,6 +854,18 @@ private fun friendsPinsGeoJson(pins: List<FriendPin>): FeatureCollection {
         f.addStringProperty("color", pin.colorHex.ifBlank { "#D94E28" })
         f.addStringProperty("name", pin.name)
         f.addStringProperty("initials", pin.initials)
+        features.add(f)
+    }
+    return FeatureCollection.fromFeatures(features)
+}
+
+private fun comfortPoisGeoJson(pois: List<ComfortPoi>): FeatureCollection {
+    if (pois.isEmpty()) return EMPTY_COLLECTION
+    val features = ArrayList<Feature>(pois.size)
+    for (poi in pois) {
+        val f = Feature.fromGeometry(GeoPoint.fromLngLat(poi.lon, poi.lat))
+        f.addStringProperty("color", poi.kind.colorHex)
+        f.addStringProperty("kind", poi.kind.code)
         features.add(f)
     }
     return FeatureCollection.fromFeatures(features)

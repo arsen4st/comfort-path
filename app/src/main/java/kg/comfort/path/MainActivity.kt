@@ -120,6 +120,14 @@ class CityModel internal constructor(
         private set
     var seasonMode by mutableStateOf(SeasonMode.SUMMER)
         private set
+    var quietMode by mutableStateOf(false)
+        private set
+    var showComfortPois by mutableStateOf(false)
+        private set
+    var comfortPois by mutableStateOf<List<ComfortPoi>>(emptyList())
+        private set
+    var routePoiCounts by mutableStateOf<Map<ComfortPoiKind, Int>>(emptyMap())
+        private set
     var personHeightCm by mutableIntStateOf(190)
         private set
     var weather by mutableStateOf<BishkekWeather?>(null)
@@ -395,6 +403,34 @@ class CityModel internal constructor(
         }
     }
 
+    fun selectQuietMode(enabled: Boolean) {
+        if (quietMode == enabled) return
+        quietMode = enabled
+        val hasExisting = result != null
+        if (busy || hasExisting) {
+            requestRoute(keepPreviousResult = hasExisting)
+        }
+    }
+
+    fun selectShowComfortPois(enabled: Boolean) {
+        showComfortPois = enabled
+        if (enabled && comfortPois.isEmpty()) {
+            modelScope.launch {
+                comfortPois = runCatching { repo.allComfortPois() }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    private fun refreshRoutePois(walk: Walk?) {
+        if (walk == null) {
+            routePoiCounts = emptyMap()
+            return
+        }
+        modelScope.launch {
+            routePoiCounts = runCatching { repo.poisAlong(walk) }.getOrDefault(emptyMap())
+        }
+    }
+
     fun selectPersonHeightCm(cm: Int) {
         val clamped = cm.coerceIn(140, 220)
         if (personHeightCm == clamped) return
@@ -474,6 +510,7 @@ class CityModel internal constructor(
         if (showFast == fast) return
         selectionId++
         traceSection("route select tap #$selectionId") { showFast = fast }
+        refreshRoutePois(selected)
     }
 
     private fun requestRoute(keepPreviousResult: Boolean) {
@@ -500,6 +537,7 @@ class CityModel internal constructor(
                             seasonMode = seasonMode,
                             windFromDeg = effectiveWindFromDeg,
                             windSpeedMs = effectiveWindSpeedMs,
+                            quietMode = quietMode,
                         )
                     if (operation == requestId) {
                         traceSection("route publish #$requestId") {
@@ -511,6 +549,7 @@ class CityModel internal constructor(
                                 else if (keepPreviousResult) prevShowFast
                                 else false
                         }
+                        refreshRoutePois(selected)
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e

@@ -206,6 +206,7 @@ fun RouteScreen(
             modifier = Modifier.fillMaxSize(),
             visibleShadows = model.visibleShadows,
             heatmapTracks = if (model.showHeatmap) model.heatmapTracks else emptyList(),
+            comfortPois = if (model.showComfortPois) model.comfortPois else emptyList(),
             friendPins = if (model.showFriendsOnMap) model.visibleFriends else emptyList(),
             epoch = model.epoch,
             seasonMode = model.seasonMode,
@@ -219,7 +220,7 @@ fun RouteScreen(
                     .fillMaxWidth()
                     .onSizeChanged { searchPanelHeight = it.height }
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             TopSearchCard(
                 from = model.a,
@@ -268,6 +269,7 @@ fun RouteScreen(
                 RouteBottomPanel(
                     fast = fast,
                     shade = shade,
+                    activeWalk = model.selected,
                     walksCount = model.walks.size,
                     hasUnknownAlternatives =
                         fast != null &&
@@ -280,6 +282,9 @@ fun RouteScreen(
                     limit = model.limit,
                     minShade = model.minShade,
                     seasonMode = model.seasonMode,
+                    quietMode = model.quietMode,
+                    showComfortPois = model.showComfortPois,
+                    routePoiCounts = model.routePoiCounts,
                     personHeightCm = model.personHeightCm,
                     epoch = model.epoch,
                     busy = model.busy,
@@ -294,6 +299,8 @@ fun RouteScreen(
                     onPreviewEpoch = model::previewEpoch,
                     onCommitPreviewEpoch = model::commitPreviewEpoch,
                     onSetSeasonMode = model::selectSeasonMode,
+                    onSetQuietMode = model::selectQuietMode,
+                    onSetShowComfortPois = model::selectShowComfortPois,
                     onSetDetour = model::setDetour,
                     onSetMinShade = model::selectMinShade,
                     onSelectRoute = model::selectRoute,
@@ -346,25 +353,20 @@ private fun TopSearchCard(
 
     LiquidGlassSurface(
         modifier = modifier,
-        cornerRadius = 24.dp,
+        cornerRadius = 20.dp,
         elevated = true,
         selected = picking,
-        elevationShadow = 16.dp,
+        elevationShadow = 10.dp,
+        interactiveLight = false,
     ) {
         Column(
             modifier =
                 Modifier.fillMaxWidth()
-                    .animateContentSize(
-                        animationSpec =
-                            spring(
-                                dampingRatio = 0.84f,
-                                stiffness = Spring.StiffnessMediumLow,
-                            )
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .animateContentSize(animationSpec = tween(180))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -396,7 +398,7 @@ private fun TopSearchCard(
                 SolarCompassBadge(epoch = epoch)
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
 
             if (searching) {
                 OutlinedTextField(
@@ -531,19 +533,9 @@ private fun TopSearchCard(
                     }
                     Box(
                         modifier =
-                            Modifier.size(48.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (tokens.dark) Color(0x16FFFFFF) else Color(0xA8FFFFFF)
-                                )
-                                .drawBehind {
-                                    val sw = 0.9.dp.toPx()
-                                    drawCircle(
-                                        color = tokens.hairline,
-                                        radius = (size.minDimension - sw) / 2f,
-                                        style = Stroke(sw),
-                                    )
-                                }
+                            Modifier.size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(tokens.paperRaised)
                                 .semantics { contentDescription = "Поменять местами" }
                                 .clickable(
                                     role = Role.Button,
@@ -560,7 +552,7 @@ private fun TopSearchCard(
                         ComfortVectorIcon(
                             kind = ComfortIconKind.Swap,
                             tint = tokens.textPrimary,
-                            size = 19.dp,
+                            size = 18.dp,
                             rotationDeg = swapRotation,
                         )
                     }
@@ -604,12 +596,12 @@ private fun EndpointButton(
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .defaultMinSize(minHeight = 44.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .defaultMinSize(minHeight = 36.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .focusRequester(focusRequester)
                 .focusProperties { canFocus = true }
                 .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val originColor = tokens.textPrimary
@@ -650,6 +642,7 @@ private fun EndpointButton(
 private fun RouteBottomPanel(
     fast: Walk?,
     shade: Walk?,
+    activeWalk: Walk?,
     walksCount: Int,
     hasUnknownAlternatives: Boolean,
     hasShadierOutsideLimit: Boolean,
@@ -659,6 +652,9 @@ private fun RouteBottomPanel(
     limit: Int,
     minShade: Int,
     seasonMode: SeasonMode,
+    quietMode: Boolean,
+    showComfortPois: Boolean,
+    routePoiCounts: Map<ComfortPoiKind, Int>,
     personHeightCm: Int,
     epoch: Long,
     busy: Boolean,
@@ -673,6 +669,8 @@ private fun RouteBottomPanel(
     onPreviewEpoch: (Long) -> Unit,
     onCommitPreviewEpoch: () -> Unit,
     onSetSeasonMode: (SeasonMode) -> Unit,
+    onSetQuietMode: (Boolean) -> Unit,
+    onSetShowComfortPois: (Boolean) -> Unit,
     onSetDetour: (Int) -> Unit,
     onSetMinShade: (Int) -> Unit,
     onSelectRoute: (Boolean) -> Unit,
@@ -680,39 +678,31 @@ private fun RouteBottomPanel(
     onCalculate: () -> Unit,
 ) {
     val tokens = LocalComfortTokens.current
+    val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val reducedMotion = rememberReducedMotion()
+    var showIdleFilters by rememberSaveable { mutableStateOf(false) }
+    var voiceSpeaking by remember { mutableStateOf(false) }
+    val voiceGuide = remember(ctx) { RouteVoiceGuide(ctx) }
+    DisposableEffect(voiceGuide) { onDispose { voiceGuide.shutdown() } }
+
     val chevronRot by
         animateFloatAsState(
             targetValue = if (expanded) 0f else 180f,
-            animationSpec =
-                if (reducedMotion) spring(stiffness = Spring.StiffnessHigh)
-                else
-                    spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
+            animationSpec = tween(180),
             label = "panelChevron",
         )
 
     EditorialPaperCard(
         modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 18.dp,
+        cornerRadius = 22.dp,
         raised = false,
-        cropMarks = true,
-        halftoneIntensity = if (fast != null) 0.24f else 0.14f,
-        halftoneInk = tokens.shadeAccent,
     ) {
         Column(
             modifier =
                 Modifier.fillMaxWidth()
                     .heightIn(max = maxPanelHeight)
-                    .animateContentSize(
-                        animationSpec =
-                            spring(
-                                dampingRatio = 0.84f,
-                                stiffness = Spring.StiffnessMediumLow,
-                            )
-                    )
+                    .animateContentSize(animationSpec = tween(180))
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
@@ -821,105 +811,124 @@ private fun RouteBottomPanel(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LiquidGlassChip(
-                        label = "Лето · тень",
+                        label = "Лето",
                         selected = seasonMode == SeasonMode.SUMMER,
                         onClick = { onSetSeasonMode(SeasonMode.SUMMER) },
                     )
                     LiquidGlassChip(
-                        label = "Зима · ветер",
+                        label = "Зима",
                         selected = seasonMode == SeasonMode.WINTER,
                         onClick = { onSetSeasonMode(SeasonMode.WINTER) },
                     )
-                    Text(
-                        text = "Рост $personHeightCm см",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = tokens.textMuted,
-                        modifier = Modifier.padding(start = 4.dp),
+                    LiquidGlassChip(
+                        label = "Тихий путь",
+                        selected = quietMode,
+                        onClick = { onSetQuietMode(!quietMode) },
                     )
+                    LiquidGlassChip(
+                        label = "Точки",
+                        selected = showComfortPois,
+                        onClick = { onSetShowComfortPois(!showComfortPois) },
+                    )
+                    if (fast == null) {
+                        LiquidGlassChip(
+                            label = if (showIdleFilters) "Скрыть" else "Параметры",
+                            selected = showIdleFilters,
+                            onClick = { showIdleFilters = !showIdleFilters },
+                        )
+                    }
                 }
-                if (seasonMode == SeasonMode.SUMMER) {
-                    val zoned = remember(epoch) { Instant.ofEpochSecond(epoch).atZone(BISHKEK_ZONE) }
-                    val minuteOfDay = (zoned.hour * 60 + zoned.minute).coerceIn(420, 1260)
+                if (fast != null || showIdleFilters) {
+                    if (seasonMode == SeasonMode.SUMMER) {
+                        val zoned = remember(epoch) { Instant.ofEpochSecond(epoch).atZone(BISHKEK_ZONE) }
+                        val minuteOfDay = (zoned.hour * 60 + zoned.minute).coerceIn(420, 1260)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%02d:%02d", zoned.hour, zoned.minute),
+                                style =
+                                    MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = TelemetryMonoFont,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                color = tokens.textSecondary,
+                                modifier = Modifier.width(44.dp),
+                            )
+                            Slider(
+                                value = minuteOfDay.toFloat(),
+                                onValueChange = { v ->
+                                    val mins = ((v / 10f).roundToInt() * 10).coerceIn(420, 1260)
+                                    val nextEpoch =
+                                        zoned
+                                            .withHour(mins / 60)
+                                            .withMinute(mins % 60)
+                                            .withSecond(0)
+                                            .toEpochSecond()
+                                    onPreviewEpoch(nextEpoch)
+                                },
+                                onValueChangeFinished = onCommitPreviewEpoch,
+                                valueRange = 420f..1260f,
+                                modifier = Modifier.weight(1f).height(26.dp),
+                                colors =
+                                    SliderDefaults.colors(
+                                        thumbColor = tokens.shadeAccent,
+                                        activeTrackColor = tokens.shadeAccent,
+                                        inactiveTrackColor = tokens.hairlineStrong,
+                                    ),
+                            )
+                            Text(
+                                text = "${personHeightCm} см",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = tokens.textMuted,
+                            )
+                        }
+                    }
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = String.format(Locale.US, "%02d:%02d", zoned.hour, zoned.minute),
-                            style =
-                                MaterialTheme.typography.labelMedium.copy(
-                                    fontFeatureSettings = "tnum"
-                                ),
+                            text = "Обход по времени",
+                            style = MaterialTheme.typography.labelMedium,
                             color = tokens.textSecondary,
-                            modifier = Modifier.width(42.dp),
+                            modifier = Modifier.padding(end = 4.dp),
                         )
-                        Slider(
-                            value = minuteOfDay.toFloat(),
-                            onValueChange = { v ->
-                                val mins = ((v / 10f).roundToInt() * 10).coerceIn(420, 1260)
-                                val nextEpoch =
-                                    zoned
-                                        .withHour(mins / 60)
-                                        .withMinute(mins % 60)
-                                        .withSecond(0)
-                                        .toEpochSecond()
-                                onPreviewEpoch(nextEpoch)
-                            },
-                            onValueChangeFinished = onCommitPreviewEpoch,
-                            valueRange = 420f..1260f,
-                            modifier = Modifier.weight(1f).height(28.dp),
-                            colors =
-                                SliderDefaults.colors(
-                                    thumbColor = tokens.shadeAccent,
-                                    activeTrackColor = tokens.shadeAccent,
-                                    inactiveTrackColor = tokens.hairlineStrong,
-                                ),
-                        )
+                        DETOUR_LIMITS.forEach { detour ->
+                            LiquidGlassChip(
+                                label = "+$detour%",
+                                selected = limit == detour,
+                                onClick = { onSetDetour(detour) },
+                            )
+                        }
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Обход по времени",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = tokens.textSecondary,
-                        modifier = Modifier.padding(end = 4.dp),
-                    )
-                    DETOUR_LIMITS.forEach { detour ->
-                        LiquidGlassChip(
-                            label = "+$detour%",
-                            selected = limit == detour,
-                            onClick = { onSetDetour(detour) },
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (seasonMode == SeasonMode.WINTER) "Укрытие" else "Цель тени",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textSecondary,
+                            modifier = Modifier.padding(end = 2.dp),
                         )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (seasonMode == SeasonMode.WINTER) "Укрытие" else "Цель тени",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = tokens.textSecondary,
-                        modifier = Modifier.padding(end = 2.dp),
-                    )
-                    SHADE_TARGETS.forEach { target ->
-                        val chipLabel =
-                            when (target) {
-                                0 -> "Любая"
-                                90 -> "Макс"
-                                else -> "$target%"
-                            }
-                        LiquidGlassChip(
-                            label = chipLabel,
-                            selected = minShade == target,
-                            onClick = { onSetMinShade(target) },
-                        )
+                        SHADE_TARGETS.forEach { target ->
+                            val chipLabel =
+                                when (target) {
+                                    0 -> "Любая"
+                                    90 -> "Макс"
+                                    else -> "$target%"
+                                }
+                            LiquidGlassChip(
+                                label = chipLabel,
+                                selected = minShade == target,
+                                onClick = { onSetMinShade(target) },
+                            )
+                        }
                     }
                 }
             }
@@ -984,8 +993,51 @@ private fun RouteBottomPanel(
                     text = notice,
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textSecondary,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 10.dp),
+                    modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
                 )
+                val poiSummary = remember(routePoiCounts) { ComfortNavigator.formatPoiSummary(routePoiCounts) }
+                if (poiSummary.isNotEmpty() || activeWalk != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (poiSummary.isNotEmpty()) {
+                            Text(
+                                text = "По пути: $poiSummary",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.shadeAccent,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        if (activeWalk != null) {
+                            LiquidGlassChip(
+                                label = if (voiceSpeaking) "Стоп голоса" else "Озвучить",
+                                selected = voiceSpeaking,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (voiceSpeaking) {
+                                        voiceGuide.stop()
+                                        voiceSpeaking = false
+                                    } else {
+                                        val brief =
+                                            ComfortNavigator.buildVoiceBrief(
+                                                activeWalk,
+                                                seasonMode,
+                                                routePoiCounts,
+                                            )
+                                        voiceGuide.speak(brief)
+                                        voiceSpeaking = true
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
                 LiquidPrimaryButton(
                     text =
                         when {
@@ -1241,20 +1293,9 @@ private fun DepartureButton(epoch: Long, onChange: (Long) -> Unit) {
         }
     Row(
         modifier =
-            Modifier.defaultMinSize(minHeight = 40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (dark) Color(0x16FFFFFF) else Color(0xA8FFFFFF))
-                .drawBehind {
-                    val cr = CornerRadius(12.dp.toPx(), 12.dp.toPx())
-                    val sw = 0.9.dp.toPx()
-                    drawRoundRect(
-                        color = tokens.hairline,
-                        topLeft = Offset(sw / 2f, sw / 2f),
-                        size = Size(size.width - sw, size.height - sw),
-                        cornerRadius = cr,
-                        style = Stroke(sw),
-                    )
-                }
+            Modifier.defaultMinSize(minHeight = 36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(tokens.paperRaised)
                 .clickable(role = Role.Button) {
                     val time = Instant.ofEpochSecond(epoch).atZone(BISHKEK_ZONE)
                     DatePickerDialog(

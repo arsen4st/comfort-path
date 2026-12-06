@@ -441,7 +441,7 @@ private fun FriendCard(
                         text =
                             "${BlinkEngine.formatSpeedOrActivity(friend)} · ${
                                 BlinkEngine.formatDistance(distanceM)
-                            } · ${friend.batteryPct}% 🔋",
+                            } · Заряд ${friend.batteryPct}%",
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = tokens.textSecondary,
                     )

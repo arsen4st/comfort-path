@@ -245,6 +245,7 @@ class AssetOfflineRouteEngine(private val ctx: Context) : OfflineRouteEngine {
         seasonMode: SeasonMode,
         windFromDeg: Double,
         windSpeedMs: Double,
+        quietMode: Boolean,
     ): List<Walk> =
         router
             ?.plan(
@@ -257,6 +258,7 @@ class AssetOfflineRouteEngine(private val ctx: Context) : OfflineRouteEngine {
                 seasonMode = seasonMode,
                 windFromDeg = windFromDeg,
                 windSpeedMs = windSpeedMs,
+                quietMode = quietMode,
             )
             .orEmpty()
 
@@ -586,6 +588,7 @@ class Repository(
         val heightCm: Int,
         val seasonMode: SeasonMode,
         val windDegBucket: Int,
+        val quietMode: Boolean = false,
     )
 
     private class Candidates(val walks: List<Walk>)
@@ -686,6 +689,29 @@ class Repository(
             .getOrElse { Shadow.fromStream(ctx.assets.open("objects.json")) }
     }
 
+    private val comfortPois: List<ComfortPoi> by lazy {
+        runCatching {
+            val out = ArrayList<ComfortPoi>(900)
+            ctx.assets.open("comfort_pois.tsv").bufferedReader(Charsets.UTF_8).use { reader ->
+                reader.forEachLine { line ->
+                    val parts = line.split('\t')
+                    if (parts.size >= 4) {
+                        val kind = ComfortPoiKind.fromCode(parts[0]) ?: return@forEachLine
+                        val lon = parts[2].toDoubleOrNull() ?: return@forEachLine
+                        val lat = parts[3].toDoubleOrNull() ?: return@forEachLine
+                        out.add(ComfortPoi(kind, parts[1], lon, lat))
+                    }
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun allComfortPois(): List<ComfortPoi> = withContext(Dispatchers.IO) { comfortPois }
+
+    suspend fun poisAlong(walk: Walk): Map<ComfortPoiKind, Int> =
+        withContext(Dispatchers.Default) { ComfortNavigator.poisAlongWalk(walk, comfortPois) }
+
     private val addresses: List<AddressEntry> by lazy {
         val list = ArrayList<AddressEntry>(8000)
         val seen = HashSet<String>(8000)
@@ -744,6 +770,7 @@ class Repository(
         coroutineScope {
             launch(Dispatchers.IO) { runCatching { addresses } }
             launch(Dispatchers.IO) { runCatching { shadows } }
+            launch(Dispatchers.IO) { runCatching { comfortPois } }
             launch(Dispatchers.IO) {
                 runCatching { (offlineRouter as? AssetOfflineRouteEngine)?.warm() }
             }
@@ -944,6 +971,7 @@ class Repository(
         seasonMode: SeasonMode = SeasonMode.SUMMER,
         windFromDeg: Double = 315.0,
         windSpeedMs: Double = 4.0,
+        quietMode: Boolean = false,
     ): List<Walk> {
         require(a.inside() && b.inside()) { "Выберите обе точки в пределах Бишкека" }
         val heightCm = kotlin.math.round(personHeightM * 100.0).toInt()
@@ -956,7 +984,7 @@ class Repository(
         val localEngine = offlineRouter
         if (localEngine != null) {
             val timeBucket = if (seasonMode == SeasonMode.WINTER) 0L else epoch / 300L
-            val oKey = OfflineKey(a, b, timeBucket, heightCm, seasonMode, windDegBucket)
+            val oKey = OfflineKey(a, b, timeBucket, heightCm, seasonMode, windDegBucket, quietMode)
             offlineEvaluations[oKey]?.let { return it }
             val asyncTrace = requestId != 0 && android.os.Build.VERSION.SDK_INT >= 29
             if (asyncTrace) android.os.Trace.beginAsyncSection("route offline", requestId)
@@ -974,6 +1002,7 @@ class Repository(
                             seasonMode = seasonMode,
                             windFromDeg = windFromDeg,
                             windSpeedMs = windSpeedMs,
+                            quietMode = quietMode,
                         )
                     }
                 } finally {

@@ -204,8 +204,34 @@ class BishkekCollector(osmium.SimpleHandler):
         self.nodes: dict[int, tuple[float, float]] = {}
         self.objects: list[tuple[list[tuple[float, float]], float, float, bool]] = []
         self.addresses: dict[str, tuple[str, float, float]] = {}
+        self.comfort_pois: list[tuple[str, str, float, float]] = []
+        self._poi_cells: set[tuple[str, int, int]] = set()
         self.raw_ways: list[tuple[list[int], float, int]] = []
         self.stats = collections.Counter()
+
+    def _maybe_comfort_poi(self, tags: osmium.osm.TagList, lon: float, lat: float) -> None:
+        if not in_coverage(lon, lat):
+            return
+        amenity = tags.get("amenity")
+        kind = None
+        if amenity in ("drinking_water", "fountain"):
+            kind = "water"
+        elif amenity == "bench":
+            kind = "bench"
+        elif amenity == "shelter" or tags.get("shelter") == "yes":
+            kind = "shelter"
+        elif amenity == "cafe":
+            kind = "cafe"
+        if kind is None:
+            return
+        # Deduplicate within ~28m cells per kind
+        cell = (kind, int(lon * 2900), int(lat * 3900))
+        if cell in self._poi_cells:
+            return
+        self._poi_cells.add(cell)
+        name = clean_label(tags.get("name:ru") or tags.get("name") or "")
+        self.comfort_pois.append((kind, name, lon, lat))
+        self.stats[f"poi_{kind}"] += 1
 
     def _add_address(self, label: str, lon: float, lat: float) -> None:
         if not in_coverage(lon, lat):
@@ -243,6 +269,7 @@ class BishkekCollector(osmium.SimpleHandler):
             if street and housenumber:
                 self._add_address(f"{street} {housenumber}", lon, lat)
             self._maybe_poi(n.tags, lon, lat)
+            self._maybe_comfort_poi(n.tags, lon, lat)
             if n.tags.get("natural") == "tree":
                 h = parse_number(n.tags.get("height"))
                 crown = parse_number(n.tags.get("diameter_crown"))
@@ -528,9 +555,16 @@ def write_addresses_tsv(path: Path, addresses: dict[str, tuple[str, float, float
             f.write(f"{label}\t{lon:.6f}\t{lat:.6f}\n")
 
 
+def write_comfort_pois_tsv(path: Path, pois: list[tuple[str, str, float, float]]) -> None:
+    with path.open("w", encoding="utf-8", newline="\n") as f:
+        for kind, name, lon, lat in pois:
+            f.write(f"{kind}\t{name}\t{lon:.6f}\t{lat:.6f}\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pbf", type=Path, default=None, help="Path to kyrgyzstan-latest.osm.pbf")
+    parser.add_argument("--pois-only", action="store_true", help="Only regenerate comfort_pois.tsv")
     args = parser.parse_args()
 
     assets = Path(__file__).resolve().parents[1] / "app/src/main/assets"
@@ -556,6 +590,12 @@ def main() -> None:
         collector = BishkekCollector()
         collector.apply_file(str(pbf_path), locations=False)
         print(f"Collected {len(collector.objects)} shade objects | stats={dict(collector.stats)}")
+
+        poi_path = assets / "comfort_pois.tsv"
+        write_comfort_pois_tsv(poi_path, collector.comfort_pois)
+        if args.pois_only:
+            print(f"Wrote comfort_pois.tsv ({len(collector.comfort_pois)} POIs, {poi_path.stat().st_size:,} B)")
+            return
 
         graph = build_graph(collector.nodes, collector.raw_ways)
         print(

@@ -358,8 +358,8 @@ private fun TrackerDashboardCard(
                 ) {
                     Column {
                         Text(
-                            text = "ДИСТАНЦИЯ",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "Дистанция",
+                            style = MaterialTheme.typography.labelMedium,
                             color = tokens.textMuted,
                         )
                         Spacer(Modifier.height(4.dp))
@@ -384,8 +384,8 @@ private fun TrackerDashboardCard(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = if (live.activityType == ActivityType.RIDE) "СКОРОСТЬ" else "ТЕМП",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = if (live.activityType == ActivityType.RIDE) "Скорость" else "Темп",
+                            style = MaterialTheme.typography.labelMedium,
                             color = tokens.textMuted,
                         )
                         Spacer(Modifier.height(2.dp))

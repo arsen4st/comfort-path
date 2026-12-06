@@ -81,6 +81,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -131,26 +132,26 @@ internal data class ComfortTokens(
 internal val DarkComfortTokens =
     ComfortTokens(
         dark = true,
-        canvasBg = Color(0xFF10100F), // Warm carbon ink
-        paperSurface = Color(0xFF161614), // Tactile matte card stock
-        paperRaised = Color(0xFF1D1D1A),
-        paperSelected = Color(0xFF23241F),
-        glassBase = Color(0xCC121210), // Used ONLY over live map (~30% of UI)
-        glassElevated = Color(0xDB171715),
-        glassSelected = Color(0xE821211E),
-        shadeAccent = Color(0xFF83A472), // Risograph botanical sage (shade / comfort)
-        fastAccent = Color(0xFFB5B0A4), // Warm newsprint slate (fast route)
-        ctaFill = Color(0xFFD94E28), // Risograph terracotta (Teenage Engineering / Sun)
-        ctaInk = Color(0xFFFAF7F0),
-        ctaDisabledFill = Color(0xFF23221F),
-        ctaDisabledInk = Color(0xFF77746C),
-        textPrimary = Color(0xFFF3EFE6), // Unbleached warm white
-        textSecondary = Color(0xFFA7A298),
-        textMuted = Color(0xFF706C64),
-        hairline = Color(0x22F3EFE6), // Crisp 1px print rule
-        hairlineStrong = Color(0x42F3EFE6),
-        shadowAmbient = Color(0x66000000),
-        shadowSpot = Color(0x88000000),
+        canvasBg = Color(0xFF0D0E10), // Crisp architectural graphite
+        paperSurface = Color(0xFF15171A), // Matte charcoal card surface
+        paperRaised = Color(0xFF1E2126), // Tonal control fill (no border at rest)
+        paperSelected = Color(0xFF23272D),
+        glassBase = Color(0xDE131518), // Restraint: translucent ONLY over live map
+        glassElevated = Color(0xEB171A1E),
+        glassSelected = Color(0xF220242A),
+        shadeAccent = Color(0xFF83B278), // Disciplined botanical sage
+        fastAccent = Color(0xFFA7ABB2), // Neutral graphite slate
+        ctaFill = Color(0xFFD94E28), // Single terracotta primary accent
+        ctaInk = Color(0xFFFAF9F6),
+        ctaDisabledFill = Color(0xFF22252A),
+        ctaDisabledInk = Color(0xFF6B7078),
+        textPrimary = Color(0xFFF3F4F2),
+        textSecondary = Color(0xFFA0A5AE),
+        textMuted = Color(0xFF6D727B),
+        hairline = Color(0x18F3F4F2), // Quiet 9% hairline
+        hairlineStrong = Color(0x2EF3F4F2),
+        shadowAmbient = Color(0x55000000),
+        shadowSpot = Color(0x75000000),
         danger = Color(0xFFE05D44),
         warmSun = Color(0xFFD94E28),
     )
@@ -158,27 +159,27 @@ internal val DarkComfortTokens =
 internal val LightComfortTokens =
     ComfortTokens(
         dark = false,
-        canvasBg = Color(0xFFF4F1EA), // Unbleached risograph newsprint
-        paperSurface = Color(0xFFFAF8F3), // Clean warm paper card
-        paperRaised = Color(0xFFEBE7DD),
+        canvasBg = Color(0xFFF4F3EF), // Warm architectural stone
+        paperSurface = Color(0xFFFFFFFF), // Pure clean card surface
+        paperRaised = Color(0xFFEEEDE8), // Tonal borderless chip/tile fill
         paperSelected = Color(0xFFFFFFFF),
-        glassBase = Color(0xD6F4F1EA), // Used ONLY over live map
-        glassElevated = Color(0xE6FAF8F3),
-        glassSelected = Color(0xF2FFFFFF),
-        shadeAccent = Color(0xFF27533B), // Deep risograph forest green
-        fastAccent = Color(0xFF45423C), // Charcoal ink
-        ctaFill = Color(0xFFD94E28), // Risograph terracotta
-        ctaInk = Color(0xFFFAF8F3),
-        ctaDisabledFill = Color(0xFFE2DDD3),
-        ctaDisabledInk = Color(0xFF7B766D),
-        textPrimary = Color(0xFF161513), // Print black ink
-        textSecondary = Color(0xFF524F49),
-        textMuted = Color(0xFF7D7970),
-        hairline = Color(0x24161513), // Print ruling line
-        hairlineStrong = Color(0x44161513),
-        shadowAmbient = Color(0x1C161513),
-        shadowSpot = Color(0x2B161513),
-        danger = Color(0xFFB83A24),
+        glassBase = Color(0xE8F8F7F4), // Subtle map frost
+        glassElevated = Color(0xF2FFFFFF),
+        glassSelected = Color(0xFAFFFFFF),
+        shadeAccent = Color(0xFF24543B), // Deep botanical pine
+        fastAccent = Color(0xFF4A4E55), // Neutral slate ink
+        ctaFill = Color(0xFFD94E28), // Single terracotta accent
+        ctaInk = Color(0xFFFFFFFF),
+        ctaDisabledFill = Color(0xFFE5E4DF),
+        ctaDisabledInk = Color(0xFF85888E),
+        textPrimary = Color(0xFF141517),
+        textSecondary = Color(0xFF555961),
+        textMuted = Color(0xFF82868E),
+        hairline = Color(0x16141517), // Quiet 8.5% hairline
+        hairlineStrong = Color(0x28141517),
+        shadowAmbient = Color(0x14141517),
+        shadowSpot = Color(0x22141517),
+        danger = Color(0xFFC0392B),
         warmSun = Color(0xFFD94E28),
     )
 
@@ -225,57 +226,77 @@ internal fun comfortColorScheme(dark: Boolean) =
         )
     }
 
+internal val GolosFontFamily =
+    FontFamily(
+        Font(R.font.golos_regular, FontWeight.Normal),
+        Font(R.font.golos_medium, FontWeight.Medium),
+        Font(R.font.golos_semibold, FontWeight.SemiBold),
+    )
+
+internal val TelemetryMonoFont =
+    FontFamily(
+        Font(R.font.jbmono_medium, FontWeight.Medium),
+    )
+
 internal val ComfortTypography =
     Typography(
         headlineMedium =
             TextStyle(
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 24.sp,
-                lineHeight = 30.sp,
-                letterSpacing = (-0.4).sp,
-            ),
-        titleLarge =
-            TextStyle(
+                fontFamily = GolosFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 22.sp,
                 lineHeight = 28.sp,
-                letterSpacing = (-0.25).sp,
+                letterSpacing = (-0.3).sp,
+            ),
+        titleLarge =
+            TextStyle(
+                fontFamily = GolosFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                letterSpacing = (-0.2).sp,
                 fontFeatureSettings = "tnum",
             ),
         titleMedium =
             TextStyle(
+                fontFamily = GolosFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-                lineHeight = 21.sp,
-                letterSpacing = (-0.15).sp,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                letterSpacing = (-0.1).sp,
             ),
         titleSmall =
             TextStyle(
-                fontWeight = FontWeight.SemiBold,
+                fontFamily = GolosFontFamily,
+                fontWeight = FontWeight.Medium,
                 fontSize = 14.sp,
                 lineHeight = 18.sp,
                 letterSpacing = 0.sp,
             ),
         bodyLarge =
             TextStyle(
+                fontFamily = GolosFontFamily,
                 fontWeight = FontWeight.Normal,
                 fontSize = 15.sp,
                 lineHeight = 21.sp,
             ),
         bodyMedium =
             TextStyle(
+                fontFamily = GolosFontFamily,
                 fontWeight = FontWeight.Normal,
                 fontSize = 14.sp,
-                lineHeight = 20.sp,
+                lineHeight = 19.sp,
             ),
         bodySmall =
             TextStyle(
+                fontFamily = GolosFontFamily,
                 fontWeight = FontWeight.Normal,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
             ),
         labelLarge =
             TextStyle(
+                fontFamily = GolosFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp,
                 lineHeight = 18.sp,
@@ -283,17 +304,17 @@ internal val ComfortTypography =
             ),
         labelMedium =
             TextStyle(
-                fontFamily = FontFamily.Monospace,
+                fontFamily = GolosFontFamily,
                 fontWeight = FontWeight.Medium,
-                fontSize = 11.5.sp,
-                lineHeight = 15.sp,
+                fontSize = 12.5.sp,
+                lineHeight = 16.sp,
                 letterSpacing = 0.sp,
             ),
         labelSmall =
             TextStyle(
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Normal,
-                fontSize = 10.5.sp,
+                fontFamily = GolosFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 11.sp,
                 lineHeight = 14.sp,
                 letterSpacing = 0.sp,
             ),
@@ -562,74 +583,24 @@ internal fun EditorialPaperCard(
                     raised -> tokens.paperRaised
                     else -> tokens.paperSurface
                 },
-            animationSpec = tween(160),
+            animationSpec = tween(150),
             label = "paperFill",
         )
-    val animHalftone =
-        animateFloatAsState(
-            targetValue = halftoneIntensity.coerceIn(0f, 1f),
-            animationSpec = tween(280),
-            label = "paperHalftone",
-        )
-    val ink = halftoneInk ?: tokens.shadeAccent
-    val halftoneShader =
-        remember {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                runCatching { RuntimeShader(GOOEY_HALFTONE_FIELD_AGSL) }.getOrNull()
-            } else {
-                null
-            }
-        }
-    val shaderPaint = remember { Paint() }
 
     Box(
         modifier =
             modifier
                 .clip(shape)
-                .drawBehind {
-                    val bg = fillState.value
-                    val hInt = animHalftone.value
-                    if (
-                        hInt > 0.01f &&
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            halftoneShader != null &&
-                            size.width > 2f &&
-                            size.height > 2f
-                    ) {
-                        halftoneShader.setFloatUniform("resolution", size.width, size.height)
-                        halftoneShader.setFloatUniform("paperColor", bg.red, bg.green, bg.blue, 1f)
-                        halftoneShader.setFloatUniform("inkColor", ink.red, ink.green, ink.blue, 1f)
-                        halftoneShader.setFloatUniform("intensity", hInt)
-                        halftoneShader.setFloatUniform("cellPx", cellPx)
-                        halftoneShader.setFloatUniform(
-                            "inkOpacity",
-                            if (tokens.dark) 0.24f else 0.16f,
-                        )
-                        halftoneShader.setFloatUniform("cornerFade", 1f)
-                        shaderPaint.asFrameworkPaint().shader = halftoneShader
-                        drawIntoCanvas { canvas ->
-                            canvas.drawRect(0f, 0f, size.width, size.height, shaderPaint)
-                        }
-                    } else {
-                        drawRect(bg)
-                        if (hInt > 0.01f) {
-                            drawFallbackHalftoneCorner(
-                                ink = ink.copy(alpha = if (tokens.dark) 0.20f else 0.14f),
-                                intensity = hInt,
-                                stepPx = cellPx,
-                            )
-                        }
-                    }
-                }
+                .drawBehind { drawRect(fillState.value) }
                 .drawWithContent {
                     drawContent()
                     val borderColor =
                         when {
                             selected && accentBorder != null -> accentBorder
-                            selected -> tokens.textPrimary
+                            selected -> tokens.textPrimary.copy(alpha = 0.65f)
                             else -> tokens.hairline
                         }
-                    val sw = (if (selected) 1.5.dp else 1.dp).toPx()
+                    val sw = (if (selected) 1.4.dp else 1.dp).toPx()
                     drawRoundRect(
                         color = borderColor,
                         topLeft = Offset(sw * 0.5f, sw * 0.5f),
@@ -637,27 +608,6 @@ internal fun EditorialPaperCard(
                         cornerRadius = CornerRadius(cornerPx, cornerPx),
                         style = Stroke(width = sw),
                     )
-                    if (cropMarks) {
-                        val m = 5.dp.toPx()
-                        val pad = 7.dp.toPx()
-                        val markColor = tokens.textMuted.copy(alpha = 0.55f)
-                        val mSw = 0.9.dp.toPx()
-                        // Subtle print registration crosshairs at top corners
-                        drawLine(markColor, Offset(pad, pad), Offset(pad + m, pad), mSw)
-                        drawLine(markColor, Offset(pad, pad), Offset(pad, pad + m), mSw)
-                        drawLine(
-                            markColor,
-                            Offset(size.width - pad - m, pad),
-                            Offset(size.width - pad, pad),
-                            mSw,
-                        )
-                        drawLine(
-                            markColor,
-                            Offset(size.width - pad, pad),
-                            Offset(size.width - pad, pad + m),
-                            mSw,
-                        )
-                    }
                 },
         content = content,
     )
@@ -829,54 +779,7 @@ internal fun LiquidGlassSurface(
 @Composable
 internal fun AtmosphericBackdrop(modifier: Modifier = Modifier) {
     val tokens = LocalComfortTokens.current
-    val density = LocalDensity.current
-    val cellPx = with(density) { 10.dp.toPx() }
-    val shader =
-        remember {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                runCatching { RuntimeShader(GOOEY_HALFTONE_FIELD_AGSL) }.getOrNull()
-            } else {
-                null
-            }
-        }
-    val paint = remember { Paint() }
-    Box(
-        modifier =
-            modifier.drawBehind {
-                if (
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        shader != null &&
-                        size.width > 2f &&
-                        size.height > 2f
-                ) {
-                    shader.setFloatUniform("resolution", size.width, size.height)
-                    shader.setFloatUniform(
-                        "paperColor",
-                        tokens.canvasBg.red,
-                        tokens.canvasBg.green,
-                        tokens.canvasBg.blue,
-                        1f,
-                    )
-                    shader.setFloatUniform(
-                        "inkColor",
-                        tokens.shadeAccent.red,
-                        tokens.shadeAccent.green,
-                        tokens.shadeAccent.blue,
-                        1f,
-                    )
-                    shader.setFloatUniform("intensity", 0.72f)
-                    shader.setFloatUniform("cellPx", cellPx)
-                    shader.setFloatUniform("inkOpacity", if (tokens.dark) 0.22f else 0.16f)
-                    shader.setFloatUniform("cornerFade", 0f)
-                    paint.asFrameworkPaint().shader = shader
-                    drawIntoCanvas { canvas ->
-                        canvas.drawRect(0f, 0f, size.width, size.height, paint)
-                    }
-                } else {
-                    drawRect(tokens.canvasBg)
-                }
-            }
-    )
+    Box(modifier = modifier.background(tokens.canvasBg))
 }
 
 // ---------------------------------------------------------------------------
@@ -1030,7 +933,7 @@ internal fun LiquidGlassChip(
             targetValue =
                 when {
                     selected -> tokens.textPrimary
-                    else -> Color.Transparent
+                    else -> tokens.paperRaised
                 },
             animationSpec = tween(140),
             label = "chipBg",
@@ -1049,7 +952,7 @@ internal fun LiquidGlassChip(
     Box(
         modifier =
             modifier
-                .defaultMinSize(minWidth = 44.dp, minHeight = 40.dp)
+                .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -1066,28 +969,15 @@ internal fun LiquidGlassChip(
                         onClick()
                     },
                 )
-                .padding(vertical = 3.dp),
+                .padding(vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val keyShape = RoundedCornerShape(8.dp)
+        val keyShape = RoundedCornerShape(10.dp)
         Box(
             modifier =
                 Modifier.clip(keyShape)
                     .background(bg)
-                    .drawBehind {
-                        if (!selected) {
-                            val cr = CornerRadius(8.dp.toPx(), 8.dp.toPx())
-                            val sw = 1.dp.toPx()
-                            drawRoundRect(
-                                color = tokens.hairlineStrong,
-                                topLeft = Offset(sw / 2f, sw / 2f),
-                                size = Size(size.width - sw, size.height - sw),
-                                cornerRadius = cr,
-                                style = Stroke(sw),
-                            )
-                        }
-                    }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -1149,35 +1039,18 @@ internal fun LiquidPrimaryButton(
             label = "ctaInk",
         )
 
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier =
             modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(46.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                 }
                 .clip(shape)
                 .background(fill)
-                .drawBehind {
-                    val cr = CornerRadius(10.dp.toPx(), 10.dp.toPx())
-                    val sw = 1.dp.toPx()
-                    val strokeColor =
-                        when {
-                            confirmed -> tokens.shadeAccent.copy(alpha = 0.55f)
-                            enabled -> Color.Black.copy(alpha = if (tokens.dark) 0.35f else 0.14f)
-                            else -> tokens.hairline
-                        }
-                    drawRoundRect(
-                        color = strokeColor,
-                        topLeft = Offset(sw / 2f, sw / 2f),
-                        size = Size(size.width - sw, size.height - sw),
-                        cornerRadius = cr,
-                        style = Stroke(sw),
-                    )
-                }
                 .clickable(
                     enabled = enabled,
                     interactionSource = interaction,
@@ -1297,87 +1170,41 @@ internal fun LiquidNavigationDock(
             modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         LiquidGlassSurface(
-            modifier = Modifier.fillMaxWidth().height(62.dp),
-            cornerRadius = 24.dp,
+            modifier = Modifier.fillMaxWidth().height(54.dp),
+            cornerRadius = 20.dp,
             elevated = true,
-            elevationShadow = 14.dp,
+            elevationShadow = 10.dp,
+            interactiveLight = false,
         ) {
             BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp)
+                modifier = Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 5.dp)
             ) {
                 val count = tabs.size.coerceAtLeast(1)
                 val targetSlot = selectedIndex.coerceIn(0, count - 1).toFloat()
-                // Fast spring leads, slower spring trails -> real viscous gooey bridge between tabs!
-                val leadSlotState =
+                val activeSlotState =
                     animateFloatAsState(
                         targetValue = targetSlot,
-                        animationSpec =
-                            if (reducedMotion) tween(1)
-                            else spring(dampingRatio = 0.80f, stiffness = 420f),
-                        label = "gooLeadSlot",
-                    )
-                val trailSlotState =
-                    animateFloatAsState(
-                        targetValue = targetSlot,
-                        animationSpec =
-                            if (reducedMotion) tween(1)
-                            else spring(dampingRatio = 0.76f, stiffness = 210f),
-                        label = "gooTrailSlot",
+                        animationSpec = if (reducedMotion) tween(1) else tween(180),
+                        label = "navActiveSlot",
                     )
 
-                // Analytical AGSL Gooey Metaball indicator layer (zero recomposition during glide)
                 val pillFill = tokens.textPrimary
-                val pillRim = if (tokens.dark) Color(0x44FFFFFF) else Color(0x22000000)
                 Box(
                     modifier =
                         Modifier.fillMaxSize().drawBehind {
                             val slotW = size.width / count
-                            val leadX = (leadSlotState.value + 0.5f) * slotW
-                            val trailX = (trailSlotState.value + 0.5f) * slotW
-                            val stretch =
-                                (abs(leadX - trailX) / slotW.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            if (
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    gooShader != null &&
-                                    size.width > 2f &&
-                                    size.height > 2f
-                            ) {
-                                gooShader.setFloatUniform("resolution", size.width, size.height)
-                                gooShader.setFloatUniform("leadX", leadX)
-                                gooShader.setFloatUniform("trailX", trailX)
-                                gooShader.setFloatUniform("pillWidth", slotW - 4f)
-                                gooShader.setFloatUniform("stretch", stretch)
-                                gooShader.setFloatUniform(
-                                    "fillColor",
-                                    pillFill.red,
-                                    pillFill.green,
-                                    pillFill.blue,
-                                    1f,
-                                )
-                                gooShader.setFloatUniform(
-                                    "rimColor",
-                                    pillRim.red,
-                                    pillRim.green,
-                                    pillRim.blue,
-                                    pillRim.alpha,
-                                )
-                                gooPaint.asFrameworkPaint().shader = gooShader
-                                drawIntoCanvas { canvas ->
-                                    canvas.drawRect(0f, 0f, size.width, size.height, gooPaint)
-                                }
-                            } else {
-                                val r = with(density) { 18.dp.toPx() }
-                                drawRoundRect(
-                                    color = pillFill,
-                                    topLeft = Offset(leadX - slotW * 0.5f + 2f, 2f),
-                                    size = Size(slotW - 4f, size.height - 4f),
-                                    cornerRadius = CornerRadius(r, r),
-                                )
-                            }
+                            val x = activeSlotState.value * slotW
+                            val r = with(density) { 15.dp.toPx() }
+                            drawRoundRect(
+                                color = pillFill,
+                                topLeft = Offset(x, 0f),
+                                size = Size(slotW, size.height),
+                                cornerRadius = CornerRadius(r, r),
+                            )
                         }
                 )
 
@@ -1469,15 +1296,7 @@ internal fun SolarCompassBadge(epoch: Long, modifier: Modifier = Modifier) {
         modifier =
             modifier
                 .clip(RoundedCornerShape(8.dp))
-                .background(if (tokens.dark) Color(0x18F3EFE6) else Color(0xA8FAF8F3))
-                .drawBehind {
-                    val cr = CornerRadius(8.dp.toPx(), 8.dp.toPx())
-                    drawRoundRect(
-                        color = tokens.hairline,
-                        cornerRadius = cr,
-                        style = Stroke(0.9.dp.toPx()),
-                    )
-                }
+                .background(tokens.paperRaised)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

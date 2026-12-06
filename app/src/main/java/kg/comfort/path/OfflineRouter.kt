@@ -18,6 +18,7 @@ interface OfflineRouteEngine {
         seasonMode: SeasonMode = SeasonMode.SUMMER,
         windFromDeg: Double = 315.0,
         windSpeedMs: Double = 4.0,
+        quietMode: Boolean = false,
     ): List<Walk>
 
     fun planLoop(
@@ -371,6 +372,7 @@ private constructor(
         seasonMode: SeasonMode,
         windFactor: Double,
         cycling: Boolean,
+        quietMode: Boolean,
         ws: SearchWorkspace,
     ): Double {
         if (ws.edgeExposureStamp[edgeIdx] == ws.exposureStamp) {
@@ -484,7 +486,7 @@ private constructor(
             }
         }
 
-        val exposure =
+        val baseWithSeason =
             if (seasonMode == SeasonMode.WINTER) {
                 var winterCost = baseExposure * windFactor
                 if ((flags and EDGE_FLAG_STEPS) != 0) winterCost += if (cycling) 4.5 else 0.45
@@ -493,6 +495,16 @@ private constructor(
             } else {
                 if (cycling && (flags and EDGE_FLAG_STEPS) != 0) baseExposure + 4.5
                 else baseExposure
+            }
+
+        val exposure =
+            if (quietMode) {
+                var q = baseWithSeason
+                if ((flags and EDGE_FLAG_ARTERIAL) != 0) q += 0.55
+                if ((flags and EDGE_FLAG_FOOTWAY) != 0) q = (q - 0.14).coerceAtLeast(0.0)
+                q
+            } else {
+                baseWithSeason
             }
 
         ws.edgeExposure[edgeIdx] = exposure.toFloat()
@@ -516,6 +528,7 @@ private constructor(
         seasonMode: SeasonMode,
         windFactor: Double,
         cycling: Boolean,
+        quietMode: Boolean,
         maxRealSec: Double,
         ws: SearchWorkspace,
         checkCancelled: () -> Unit,
@@ -596,6 +609,7 @@ private constructor(
                                         seasonMode,
                                         windFactor,
                                         cycling,
+                                        quietMode,
                                         ws,
                                     ))
                     }
@@ -663,6 +677,7 @@ private constructor(
         seasonMode: SeasonMode,
         windFromDeg: Double,
         windSpeedMs: Double,
+        quietMode: Boolean,
     ): List<Walk> {
         checkCancelled()
         val directM = a.distance(b)
@@ -696,6 +711,7 @@ private constructor(
                 seasonMode,
                 windFactor,
                 false,
+                false,
                 0.0,
                 ws,
                 checkCancelled,
@@ -717,7 +733,7 @@ private constructor(
         addIfUnique(fastRaw)
 
         val shouldExploreComfort =
-            seasonMode == SeasonMode.WINTER || ray.slope > 0.05
+            quietMode || seasonMode == SeasonMode.WINTER || ray.slope > 0.05
         if (shouldExploreComfort) {
             val heightBucket = (personHeightM * 20.0).roundToLong() and 0xFFL
             val timeOrWindBucket =
@@ -729,7 +745,8 @@ private constructor(
                     (epoch / 300L) and 0xFFFFFFFFFFFFL
                 }
             val cacheKey =
-                (seasonMode.ordinal.toLong() shl 60) or
+                ((if (quietMode) 1L else 0L) shl 63) or
+                    (seasonMode.ordinal.toLong() shl 60) or
                     (heightBucket shl 52) or
                     timeOrWindBucket
             ws.prepareExposureCache(shadow, cacheKey)
@@ -747,6 +764,7 @@ private constructor(
                         seasonMode,
                         windFactor,
                         false,
+                        quietMode,
                         maxRealSec,
                         ws,
                         checkCancelled,
@@ -837,17 +855,17 @@ private constructor(
             val leg1 =
                 runAStar(
                     startNode, n1, comfortAlpha, ray, shadow, personHeightM, seasonMode, windFactor,
-                    cycling, 0.0, ws, checkCancelled,
+                    cycling, false, 0.0, ws, checkCancelled,
                 ) ?: continue
             val leg2 =
                 runAStar(
                     n1, n2, comfortAlpha, ray, shadow, personHeightM, seasonMode, windFactor,
-                    cycling, 0.0, ws, checkCancelled,
+                    cycling, false, 0.0, ws, checkCancelled,
                 ) ?: continue
             val leg3 =
                 runAStar(
                     n2, startNode, comfortAlpha, ray, shadow, personHeightM, seasonMode, windFactor,
-                    cycling, 0.0, ws, checkCancelled,
+                    cycling, false, 0.0, ws, checkCancelled,
                 ) ?: continue
 
             val totalM = leg1.meters + leg2.meters + leg3.meters
