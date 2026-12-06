@@ -350,22 +350,30 @@ private fun TrackerDashboardCard(
                     }
                 }
 
-                // Primary live numeric hero (distance in km)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                // Halftone Speed / Effort Arc Gauge (inspired by Nothing + Maxime Heckel Gooey Halftone)
+                val maxSpeedRef = if (live.activityType == ActivityType.RIDE) 11.0 else 5.0
+                val gaugeProgress =
+                    if (live.status == TrackingStatus.IDLE) 0.12f
+                    else (live.currentSpeedMps / maxSpeedRef).toFloat().coerceIn(0.08f, 1f)
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(112.dp),
+                    contentAlignment = Alignment.BottomCenter,
                 ) {
-                    Column {
-                        Text(
-                            text = "Дистанция",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.textMuted,
-                        )
-                        Spacer(Modifier.height(4.dp))
+                    SportHalftoneArcGauge(
+                        progress = gaugeProgress,
+                        isLive = live.status == TrackingStatus.RECORDING,
+                        accent =
+                            if (live.status == TrackingStatus.RECORDING) tokens.ctaFill
+                            else tokens.shadeAccent,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    ) {
                         Row(
                             verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             DotMatrixDigits(
                                 text = String.format(Locale.US, "%.2f", live.distanceM / 1000.0),
@@ -381,14 +389,7 @@ private fun TrackerDashboardCard(
                                 modifier = Modifier.padding(bottom = 2.dp),
                             )
                         }
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = if (live.activityType == ActivityType.RIDE) "Скорость" else "Темп",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.textMuted,
-                        )
-                        Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             text =
                                 SportEngine.formatPrimaryMetric(
@@ -397,10 +398,11 @@ private fun TrackerDashboardCard(
                                     live.activityType,
                                 ),
                             style =
-                                MaterialTheme.typography.titleLarge.copy(
-                                    fontFeatureSettings = "tnum"
+                                MaterialTheme.typography.titleSmall.copy(
+                                    fontFamily = TelemetryMonoFont,
+                                    fontFeatureSettings = "tnum",
                                 ),
-                            color = tokens.textPrimary,
+                            color = tokens.textSecondary,
                         )
                     }
                 }
@@ -653,10 +655,26 @@ private fun WorkoutHistoryCard(
             val shadeLabel =
                 if (isWinter) "${(workout.shadeRatio * 100).roundToInt()}% от ветра"
                 else "${(workout.shadeRatio * 100).roundToInt()}% в тени"
+            HalftoneShadeBar(
+                shadeFraction = workout.shadeRatio.toFloat(),
+                unknown = false,
+                accent =
+                    if (isWinter) {
+                        if (tokens.dark) Color(0xFF6EB5E5) else Color(0xFF20639B)
+                    } else {
+                        tokens.shadeAccent
+                    },
+                seasonMode = if (isWinter) SeasonMode.WINTER else SeasonMode.SUMMER,
+                height = 10.dp,
+            )
             Text(
                 text = "+${workout.elevGainM.roundToInt()} м · ${workout.calories} ккал · $shadeLabel" +
                     if (segments.isNotEmpty()) " · ${segments.size} сегм." else "",
-                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = TelemetryMonoFont,
+                        fontFeatureSettings = "tnum",
+                    ),
                 color = tokens.textSecondary,
             )
 

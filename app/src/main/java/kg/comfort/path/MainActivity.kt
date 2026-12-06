@@ -782,6 +782,10 @@ class CityModel internal constructor(
         modelScope.launch { repo.theme(dark) }
     }
 
+    fun selectHalftoneMinimal(minimal: Boolean) {
+        modelScope.launch { repo.saveHalftoneMinimal(minimal) }
+    }
+
     fun selectShowFriendsOnMap(enabled: Boolean) {
         showFriendsOnMap = enabled
     }
@@ -912,6 +916,7 @@ class MainActivity : ComponentActivity() {
         MapLibre.getInstance(this)
         setContent {
             val pref by vm.repo.darkTheme.collectAsStateWithLifecycle(initialValue = null)
+            val halftoneMinimal by vm.repo.halftoneMinimal.collectAsStateWithLifecycle(initialValue = false)
             val dark = pref ?: true
             val darkReady = pref != null
             SideEffect {
@@ -920,10 +925,10 @@ class MainActivity : ComponentActivity() {
                     isAppearanceLightNavigationBars = !dark
                 }
                 window.decorView.setBackgroundColor(
-                    if (dark) 0xff10100f.toInt() else 0xfff4f1ea.toInt()
+                    if (dark) 0xff0d0e10.toInt() else 0xfff4f3ef.toInt()
                 )
             }
-            ComfortTheme(dark = dark) {
+            ComfortTheme(dark = dark, halftoneMinimal = halftoneMinimal) {
                 val tokens = LocalComfortTokens.current
                 val density = LocalDensity.current
                 val nav = rememberNavController()
@@ -1483,6 +1488,59 @@ class MainActivity : ComponentActivity() {
                                                             .height(1.dp)
                                                             .background(tokens.hairline)
                                                     )
+                                                    Row(
+                                                        modifier =
+                                                            Modifier.fillMaxWidth()
+                                                                .padding(
+                                                                    horizontal = 16.dp,
+                                                                    vertical = 10.dp,
+                                                                ),
+                                                        verticalAlignment =
+                                                            Alignment.CenterVertically,
+                                                        horizontalArrangement =
+                                                            Arrangement.spacedBy(12.dp),
+                                                    ) {
+                                                        Column(Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "Минимальный растр",
+                                                                style =
+                                                                    MaterialTheme.typography
+                                                                        .bodyLarge,
+                                                                color = tokens.textPrimary,
+                                                            )
+                                                            Text(
+                                                                text =
+                                                                    "Отключает AGSL-эффекты халфтона для экономии заряда",
+                                                                style =
+                                                                    MaterialTheme.typography
+                                                                        .bodySmall,
+                                                                color = tokens.textSecondary,
+                                                            )
+                                                        }
+                                                        Switch(
+                                                            checked = halftoneMinimal,
+                                                            onCheckedChange = {
+                                                                vm.selectHalftoneMinimal(it)
+                                                            },
+                                                            colors =
+                                                                SwitchDefaults.colors(
+                                                                    checkedThumbColor =
+                                                                        tokens.ctaInk,
+                                                                    checkedTrackColor =
+                                                                        tokens.shadeAccent,
+                                                                    uncheckedThumbColor =
+                                                                        tokens.textSecondary,
+                                                                    uncheckedTrackColor =
+                                                                        tokens.hairline,
+                                                                ),
+                                                        )
+                                                    }
+                                                    Box(
+                                                        Modifier.fillMaxWidth()
+                                                            .padding(horizontal = 16.dp)
+                                                            .height(1.dp)
+                                                            .background(tokens.hairline)
+                                                    )
                                                     Column(
                                                         modifier =
                                                             Modifier.fillMaxWidth()
@@ -1787,6 +1845,15 @@ class MainActivity : ComponentActivity() {
                                                                         TextOverflow.Ellipsis,
                                                                 )
                                                                 Spacer(Modifier.height(4.dp))
+                                                                HalftoneShadeBar(
+                                                                    shadeFraction =
+                                                                        w.shade.toFloat(),
+                                                                    unknown =
+                                                                        w.unknown >= 0.999999,
+                                                                    accent = tokens.shadeAccent,
+                                                                    height = 8.dp,
+                                                                )
+                                                                Spacer(Modifier.height(4.dp))
                                                                 Text(
                                                                     text =
                                                                         stamp(s.epoch) +
@@ -1916,7 +1983,7 @@ private fun PlaceThumbnail(p: Place) {
             model = request,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().halftonePhotoEffect(mixAmount = 0.65f, cellDp = 4.5.dp),
             loading = {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ComfortVectorIcon(
@@ -1960,6 +2027,23 @@ fun Photo(p: Place) {
     val ctx = LocalContext.current
     val tokens = LocalComfortTokens.current
     val request = remember(ctx, p.photo) { wikimediaImageRequest(ctx, p.photo, 500) }
+    var printMode by rememberSaveable(p.photo) { mutableStateOf(false) }
+    var revealed by remember(p.photo) { mutableStateOf(false) }
+    LaunchedEffect(p.photo) {
+        delay(120)
+        revealed = true
+    }
+    val halftoneMix by
+        androidx.compose.animation.core.animateFloatAsState(
+            targetValue =
+                when {
+                    printMode -> 0.92f
+                    !revealed -> 0.85f
+                    else -> 0f
+                },
+            animationSpec = tween(420),
+            label = "photoHalftoneReveal",
+        )
     Box(
         modifier =
             Modifier.fillMaxWidth()
@@ -1972,7 +2056,7 @@ fun Photo(p: Place) {
             model = request,
             contentDescription = p.title,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().halftonePhotoEffect(mixAmount = halftoneMix, cellDp = 6.dp),
             loading = {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
@@ -1994,12 +2078,23 @@ fun Photo(p: Place) {
         )
     }
     var openError by remember(p.photo) { mutableStateOf(false) }
-    TextButton(
-        onClick = {
-            openError = !openExternalUrl(ctx, "https://commons.wikimedia.org/wiki/File:" + p.photo)
-        }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text("Автор и лицензия фотографии", color = tokens.shadeAccent)
+        TextButton(
+            onClick = {
+                openError = !openExternalUrl(ctx, "https://commons.wikimedia.org/wiki/File:" + p.photo)
+            }
+        ) {
+            Text("Автор и лицензия фотографии", color = tokens.shadeAccent)
+        }
+        LiquidGlassChip(
+            label = if (printMode) "Фото" else "Растр",
+            selected = printMode,
+            onClick = { printMode = !printMode },
+        )
     }
     if (openError) {
         Text(

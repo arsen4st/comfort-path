@@ -148,8 +148,9 @@ internal fun FriendsScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            GhostModeHalftoneBadge(mode = profile.ghostMode)
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     text = "Ghost Mode · ${profile.ghostMode.label}",

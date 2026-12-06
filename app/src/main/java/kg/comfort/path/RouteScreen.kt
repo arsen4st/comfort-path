@@ -282,6 +282,7 @@ fun RouteScreen(
                     limit = model.limit,
                     minShade = model.minShade,
                     seasonMode = model.seasonMode,
+                    windFromDeg = model.effectiveWindFromDeg,
                     quietMode = model.quietMode,
                     showComfortPois = model.showComfortPois,
                     routePoiCounts = model.routePoiCounts,
@@ -388,7 +389,11 @@ private fun TopSearchCard(
                         }
                     Text(
                         text = detail,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = TelemetryMonoFont,
+                                fontFeatureSettings = "tnum",
+                            ),
                         color = tokens.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -652,6 +657,7 @@ private fun RouteBottomPanel(
     limit: Int,
     minShade: Int,
     seasonMode: SeasonMode,
+    windFromDeg: Double,
     quietMode: Boolean,
     showComfortPois: Boolean,
     routePoiCounts: Map<ComfortPoiKind, Int>,
@@ -805,9 +811,18 @@ private fun RouteBottomPanel(
 
             if (fast == null || expanded) {
                 Spacer(Modifier.height(6.dp))
+                val screenAngleRad =
+                    remember(epoch, seasonMode, windFromDeg) {
+                        if (seasonMode == SeasonMode.WINTER) {
+                            Math.toRadians(windFromDeg).toFloat()
+                        } else {
+                            val s = sunAt(74.6037, 42.8757, epoch)
+                            kotlin.math.atan2(s.north, s.east).toFloat()
+                        }
+                    }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LiquidGlassChip(
@@ -821,7 +836,7 @@ private fun RouteBottomPanel(
                         onClick = { onSetSeasonMode(SeasonMode.WINTER) },
                     )
                     LiquidGlassChip(
-                        label = "Тихий путь",
+                        label = "Тихий",
                         selected = quietMode,
                         onClick = { onSetQuietMode(!quietMode) },
                     )
@@ -832,7 +847,7 @@ private fun RouteBottomPanel(
                     )
                     if (fast == null) {
                         LiquidGlassChip(
-                            label = if (showIdleFilters) "Скрыть" else "Параметры",
+                            label = if (showIdleFilters) "Скрыть" else "Фильтры",
                             selected = showIdleFilters,
                             onClick = { showIdleFilters = !showIdleFilters },
                         )
@@ -842,48 +857,89 @@ private fun RouteBottomPanel(
                     if (seasonMode == SeasonMode.SUMMER) {
                         val zoned = remember(epoch) { Instant.ofEpochSecond(epoch).atZone(BISHKEK_ZONE) }
                         val minuteOfDay = (zoned.hour * 60 + zoned.minute).coerceIn(420, 1260)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        DisplacedAtmosphereStrip(
+                            seasonMode = seasonMode,
+                            angleRad = screenAngleRad,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
                         ) {
-                            Text(
-                                text = String.format(Locale.US, "%02d:%02d", zoned.hour, zoned.minute),
-                                style =
-                                    MaterialTheme.typography.labelMedium.copy(
-                                        fontFamily = TelemetryMonoFont,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                color = tokens.textSecondary,
-                                modifier = Modifier.width(44.dp),
-                            )
-                            Slider(
-                                value = minuteOfDay.toFloat(),
-                                onValueChange = { v ->
-                                    val mins = ((v / 10f).roundToInt() * 10).coerceIn(420, 1260)
-                                    val nextEpoch =
-                                        zoned
-                                            .withHour(mins / 60)
-                                            .withMinute(mins % 60)
-                                            .withSecond(0)
-                                            .toEpochSecond()
-                                    onPreviewEpoch(nextEpoch)
-                                },
-                                onValueChangeFinished = onCommitPreviewEpoch,
-                                valueRange = 420f..1260f,
-                                modifier = Modifier.weight(1f).height(26.dp),
-                                colors =
-                                    SliderDefaults.colors(
-                                        thumbColor = tokens.shadeAccent,
-                                        activeTrackColor = tokens.shadeAccent,
-                                        inactiveTrackColor = tokens.hairlineStrong,
-                                    ),
-                            )
-                            Text(
-                                text = "${personHeightCm} см",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = tokens.textMuted,
-                            )
+                            Row(
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "%02d:%02d", zoned.hour, zoned.minute),
+                                    style =
+                                        MaterialTheme.typography.labelMedium.copy(
+                                            fontFamily = TelemetryMonoFont,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    color = tokens.textPrimary,
+                                    modifier = Modifier.width(44.dp),
+                                )
+                                Slider(
+                                    value = minuteOfDay.toFloat(),
+                                    onValueChange = { v ->
+                                        val mins = ((v / 10f).roundToInt() * 10).coerceIn(420, 1260)
+                                        val nextEpoch =
+                                            zoned
+                                                .withHour(mins / 60)
+                                                .withMinute(mins % 60)
+                                                .withSecond(0)
+                                                .toEpochSecond()
+                                        onPreviewEpoch(nextEpoch)
+                                    },
+                                    onValueChangeFinished = onCommitPreviewEpoch,
+                                    valueRange = 420f..1260f,
+                                    modifier = Modifier.weight(1f).height(26.dp),
+                                    colors =
+                                        SliderDefaults.colors(
+                                            thumbColor = tokens.shadeAccent,
+                                            activeTrackColor = tokens.shadeAccent,
+                                            inactiveTrackColor = tokens.hairlineStrong,
+                                        ),
+                                )
+                                Text(
+                                    text = "${personHeightCm} см",
+                                    style =
+                                        MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = TelemetryMonoFont,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    color = tokens.textSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        DisplacedAtmosphereStrip(
+                            seasonMode = seasonMode,
+                            angleRad = screenAngleRad,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+                        ) {
+                            Row(
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Ветрозащита · ромбовый растр",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.textPrimary,
+                                )
+                                Text(
+                                    text = "${personHeightCm} см",
+                                    style =
+                                        MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = TelemetryMonoFont,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    color = tokens.textSecondary,
+                                )
+                            }
                         }
                     }
                     Row(
@@ -934,6 +990,14 @@ private fun RouteBottomPanel(
             }
 
             if (fast != null && expanded) {
+                val barAngleRad =
+                    remember(epoch, seasonMode, windFromDeg) {
+                        if (seasonMode == SeasonMode.WINTER) Math.toRadians(windFromDeg).toFloat()
+                        else {
+                            val s = sunAt(74.6037, 42.8757, epoch)
+                            kotlin.math.atan2(s.north, s.east).toFloat()
+                        }
+                    }
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -947,6 +1011,7 @@ private fun RouteBottomPanel(
                         dark = dark,
                         shaded = false,
                         seasonMode = seasonMode,
+                        angleRad = barAngleRad,
                     ) {
                         onSelectRoute(true)
                     }
@@ -960,6 +1025,7 @@ private fun RouteBottomPanel(
                             dark = dark,
                             shaded = true,
                             seasonMode = seasonMode,
+                            angleRad = barAngleRad,
                             delta = if (extra > 0) "+$extra мин" else null,
                         ) {
                             onSelectRoute(false)
@@ -1094,6 +1160,7 @@ private fun RouteCard(
     dark: Boolean,
     shaded: Boolean,
     seasonMode: SeasonMode = SeasonMode.SUMMER,
+    angleRad: Float = 0.35f,
     delta: String? = null,
     onClick: () -> Unit,
 ) {
@@ -1219,10 +1286,18 @@ private fun RouteCard(
 
             Spacer(Modifier.height(8.dp))
 
-            ShadeProgressBar(
+            HalftoneShadeBar(
                 shadeFraction = walk.shade.toFloat(),
                 unknown = walk.unknown >= 0.999999,
-                accent = accent,
+                accent =
+                    if (shaded && seasonMode == SeasonMode.WINTER) {
+                        if (dark) Color(0xFF6EB5E5) else Color(0xFF20639B)
+                    } else {
+                        accent
+                    },
+                seasonMode = seasonMode,
+                angleRad = angleRad,
+                height = 14.dp,
             )
 
             Spacer(Modifier.height(6.dp))
@@ -1333,7 +1408,11 @@ private fun DepartureButton(epoch: Long, onChange: (Long) -> Unit) {
         )
         Text(
             text = stamp(epoch),
-            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            style =
+                MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = TelemetryMonoFont,
+                    fontFeatureSettings = "tnum",
+                ),
             color = tokens.textPrimary,
         )
     }

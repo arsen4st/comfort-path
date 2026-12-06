@@ -321,9 +321,16 @@ internal val ComfortTypography =
     )
 
 @Composable
-internal fun ComfortTheme(dark: Boolean, content: @Composable () -> Unit) {
+internal fun ComfortTheme(
+    dark: Boolean,
+    halftoneMinimal: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val tokens = if (dark) DarkComfortTokens else LightComfortTokens
-    CompositionLocalProvider(LocalComfortTokens provides tokens) {
+    CompositionLocalProvider(
+        LocalComfortTokens provides tokens,
+        LocalHalftoneMinimal provides halftoneMinimal,
+    ) {
         MaterialTheme(
             colorScheme = comfortColorScheme(dark),
             typography = ComfortTypography,
@@ -977,7 +984,7 @@ internal fun LiquidGlassChip(
             modifier =
                 Modifier.clip(keyShape)
                     .background(bg)
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                    .padding(horizontal = 9.5.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -1174,22 +1181,34 @@ internal fun LiquidNavigationDock(
         contentAlignment = Alignment.Center,
     ) {
         LiquidGlassSurface(
-            modifier = Modifier.fillMaxWidth().height(54.dp),
+            modifier = Modifier.fillMaxWidth().height(56.dp),
             cornerRadius = 20.dp,
             elevated = true,
             elevationShadow = 10.dp,
             interactiveLight = false,
         ) {
             BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 5.dp)
+                modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
                 val count = tabs.size.coerceAtLeast(1)
                 val targetSlot = selectedIndex.coerceIn(0, count - 1).toFloat()
-                val activeSlotState =
+                val minimal = LocalHalftoneMinimal.current
+                // Viscous ink lead/trail with critically damped curves (zero spring wobble!)
+                val leadSlotState =
                     animateFloatAsState(
                         targetValue = targetSlot,
-                        animationSpec = if (reducedMotion) tween(1) else tween(180),
-                        label = "navActiveSlot",
+                        animationSpec =
+                            if (reducedMotion) tween(1)
+                            else tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                        label = "navLeadSlot",
+                    )
+                val trailSlotState =
+                    animateFloatAsState(
+                        targetValue = targetSlot,
+                        animationSpec =
+                            if (reducedMotion) tween(1)
+                            else tween(250, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                        label = "navTrailSlot",
                     )
 
                 val pillFill = tokens.textPrimary
@@ -1197,14 +1216,43 @@ internal fun LiquidNavigationDock(
                     modifier =
                         Modifier.fillMaxSize().drawBehind {
                             val slotW = size.width / count
-                            val x = activeSlotState.value * slotW
-                            val r = with(density) { 15.dp.toPx() }
-                            drawRoundRect(
-                                color = pillFill,
-                                topLeft = Offset(x, 0f),
-                                size = Size(slotW, size.height),
-                                cornerRadius = CornerRadius(r, r),
-                            )
+                            val leadX = (leadSlotState.value + 0.5f) * slotW
+                            val trailX = (trailSlotState.value + 0.5f) * slotW
+                            val stretch =
+                                (abs(leadX - trailX) / slotW.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            if (
+                                !minimal &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    gooShader != null &&
+                                    size.width > 2f &&
+                                    size.height > 2f
+                            ) {
+                                gooShader.setFloatUniform("resolution", size.width, size.height)
+                                gooShader.setFloatUniform("leadX", leadX)
+                                gooShader.setFloatUniform("trailX", trailX)
+                                gooShader.setFloatUniform("pillWidth", slotW - 2f)
+                                gooShader.setFloatUniform("stretch", stretch)
+                                gooShader.setFloatUniform(
+                                    "fillColor",
+                                    pillFill.red,
+                                    pillFill.green,
+                                    pillFill.blue,
+                                    1f,
+                                )
+                                gooShader.setFloatUniform("rimColor", 0f, 0f, 0f, 0f)
+                                gooPaint.asFrameworkPaint().shader = gooShader
+                                drawIntoCanvas { canvas ->
+                                    canvas.drawRect(0f, 0f, size.width, size.height, gooPaint)
+                                }
+                            } else {
+                                val r = with(density) { 16.dp.toPx() }
+                                drawRoundRect(
+                                    color = pillFill,
+                                    topLeft = Offset(leadSlotState.value * slotW, 0f),
+                                    size = Size(slotW, size.height),
+                                    cornerRadius = CornerRadius(r, r),
+                                )
+                            }
                         }
                 )
 

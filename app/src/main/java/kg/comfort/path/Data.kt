@@ -466,6 +466,7 @@ class Repository(
     val blinkServerKey = stringPreferencesKey("blink_server")
     val blinkGhostKey = stringPreferencesKey("blink_ghost")
     val blinkDemoKey = booleanPreferencesKey("blink_demo")
+    val halftoneMinimalKey = booleanPreferencesKey("halftone_minimal")
 
     private val prefsFlow by lazy {
         ctx.preferences.data.catch { e ->
@@ -474,6 +475,7 @@ class Repository(
     }
     val dark by lazy { prefsFlow.map { it[darkKey] } }
     val darkTheme by lazy { prefsFlow.map { it[darkKey] ?: true } }
+    val halftoneMinimal by lazy { prefsFlow.map { it[halftoneMinimalKey] ?: false } }
     val refreshed by lazy { prefsFlow.map { it[longPreferencesKey("refreshed")] } }
     val personHeightCm by lazy { prefsFlow.map { (it[personHeightKey] ?: 190).coerceIn(140, 220) } }
     val seasonMode by lazy {
@@ -536,6 +538,10 @@ class Repository(
 
     suspend fun theme(value: Boolean) {
         ctx.preferences.edit { it[darkKey] = value }
+    }
+
+    suspend fun saveHalftoneMinimal(value: Boolean) {
+        ctx.preferences.edit { it[halftoneMinimalKey] = value }
     }
 
     suspend fun savePersonHeightCm(cm: Int) {
