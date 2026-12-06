@@ -1,0 +1,38 @@
+# Keep app models, DTOs, Room entities, and Retrofit interfaces for Gson / reflection
+-keep class kg.comfort.path.Point { *; }
+-keep class kg.comfort.path.Obstacle { *; }
+-keep class kg.comfort.path.Walk { *; }
+-keep class kg.comfort.path.Sun { *; }
+-keep class kg.comfort.path.Hit { *; }
+-keep class kg.comfort.path.Place { *; }
+-keep class kg.comfort.path.Purchase { *; }
+-keep class kg.comfort.path.Saved { *; }
+-keep class kg.comfort.path.Summary { *; }
+-keep class kg.comfort.path.Leg { *; }
+-keep class kg.comfort.path.Trip { *; }
+-keep class kg.comfort.path.Answer { *; }
+-keep class kg.comfort.path.Geometry { *; }
+-keep class kg.comfort.path.Feature { *; }
+-keep class kg.comfort.path.Hits { *; }
+-keep interface kg.comfort.path.Router { *; }
+-keep interface kg.comfort.path.Photon { *; }
+-keep class kg.comfort.path.App { *; }
+-keep class kg.comfort.path.CatalogWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# Keep generic signatures for Gson / Retrofit
+-keepattributes Signature,InnerClasses,EnclosingMethod
+-keepattributes RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
+
+# Retrofit
+-keepclassmembers,allowshrinking,allowobfuscation interface * {
+    @retrofit2.http.* <methods>;
+}
+-dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
+-dontwarn javax.annotation.**
+-dontwarn kotlin.Unit
+-dontwarn retrofit2.KotlinExtensions
+-dontwarn retrofit2.KotlinExtensions$*
+-dontwarn okhttp3.**
+-dontwarn okio.**

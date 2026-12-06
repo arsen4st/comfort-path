@@ -1,22 +1,44 @@
 package kg.comfort.path
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import androidx.lifecycle.*
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.*
 import androidx.work.*
@@ -26,13 +48,33 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.maplibre.android.MapLibre
-import org.maplibre.android.annotations.MarkerOptions
-import org.maplibre.android.annotations.PolylineOptions
-import org.maplibre.android.geometry.LatLng
-import org.maplibre.android.maps.*
+
+internal val BISHKEK_ZONE: ZoneId = ZoneId.of("Asia/Bishkek")
+private val STAMP_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM HH:mm")
+
+private fun traceSection(name: String, block: () -> Unit) {
+    if (android.os.Build.VERSION.SDK_INT == 0) {
+        block()
+        return
+    }
+    android.os.Trace.beginSection(name)
+    try {
+        block()
+    } finally {
+        android.os.Trace.endSection()
+    }
+}
 
 @dagger.hilt.android.lifecycle.HiltViewModel
-class CityModel @javax.inject.Inject constructor(val repo: Repository) : ViewModel() {
+class CityModel internal constructor(
+    val repo: Repository,
+    private val scopeOverride: CoroutineScope?,
+) : ViewModel() {
+    @javax.inject.Inject constructor(repo: Repository) : this(repo, null)
+
+    private val modelScope: CoroutineScope
+        get() = scopeOverride ?: viewModelScope
+
     private val reload = MutableStateFlow(0)
 
     fun retry() {
@@ -48,99 +90,345 @@ class CityModel @javax.inject.Inject constructor(val repo: Repository) : ViewMod
                     .onStart { emit(ListState.Loading) }
                     .catch { emit(ListState.Failed) }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListState.Loading)
+            .stateIn(modelScope, SharingStarted.WhileSubscribed(5000), ListState.Loading)
 
     val places = watch(repo.places)
     val purchases = watch(repo.purchases)
     val saved = watch(repo.saved)
+    val sessionId: String = java.util.UUID.randomUUID().toString()
     var a by mutableStateOf(Hit("Ала-Тоо", Point(74.6037, 42.8757)))
     var b by mutableStateOf(Hit("Парк Панфилова", Point(74.598, 42.8802)))
     var startField by mutableStateOf(true)
+    var searching by mutableStateOf(false)
+        private set
+    var picking by mutableStateOf(false)
+        private set
     var query by mutableStateOf("")
     var hits by mutableStateOf(listOf<Hit>())
-    var walks by mutableStateOf(listOf<Walk>())
+
+    private data class RouteInput(val from: Hit, val to: Hit, val departure: Long)
+
+    private data class RouteResult(val input: RouteInput, val walks: List<Walk>)
+
+    private var result by mutableStateOf<RouteResult?>(null)
+    val walks
+        get() = result?.walks.orEmpty()
+
     var limit by mutableIntStateOf(25)
+    var minShade by mutableIntStateOf(0)
+        private set
     var epoch by mutableLongStateOf(Instant.now().epochSecond)
     var message by mutableStateOf("")
+    var searchMessage by mutableStateOf("")
+        private set
+
+    var routeFailed by mutableStateOf(false)
+        private set
+
+    var routeRequestId by mutableIntStateOf(0)
+        private set
+
     var busy by mutableStateOf(false)
     var showFast by mutableStateOf(false)
-    val selected
-        get() =
-            if (showFast) walks.firstOrNull() else comfortable(walks, limit) ?: walks.firstOrNull()
+        private set
+
+    var selectionId by mutableIntStateOf(0)
+        private set
+
+    var routePresentationId by mutableIntStateOf(0)
+        private set
+
+    var openSavedEventId by mutableIntStateOf(0)
+        private set
+
+    var closeSearchEventId by mutableIntStateOf(0)
+        private set
+
+    val fastWalk by derivedStateOf { walks.firstOrNull() }
+    val shaded by derivedStateOf { comfortable(walks, limit, minShade) }
+    val hasShadierOutsideLimit by derivedStateOf {
+        comfortable(walks, Int.MAX_VALUE, minShade) != null
+    }
+    val selectedIsFast by derivedStateOf { showFast || shaded == null }
+    val selected by derivedStateOf { if (selectedIsFast) fastWalk else shaded }
+
+    private data class SaveSelection(val input: RouteInput, val walk: Walk)
+
+    private var savedSelections by mutableStateOf(setOf<SaveSelection>())
+    var saving by mutableStateOf(false)
+        private set
+
+    val selectionSaved by derivedStateOf {
+        val current = result?.input ?: return@derivedStateOf false
+        val w = selected ?: return@derivedStateOf false
+        SaveSelection(current, w) in savedSelections
+    }
 
     private var searchJob: Job? = null
     private var routeJob: Job? = null
+    private var operation = 0
 
     init {
-        viewModelScope.launch { repo.seed() }
+        modelScope.launch { repo.seed() }
+        modelScope.launch { repo.prewarm() }
     }
 
-    fun invalidate() {
+    private fun invalidate(clearResult: Boolean = true) {
+        operation++
         routeJob?.cancel()
         busy = false
-        walks = emptyList()
+        if (clearResult) result = null
+        routeFailed = false
         message = ""
+    }
+
+    fun openSearch(isStart: Boolean) {
+        startField = isStart
+        search("")
+        searching = true
+        picking = false
+    }
+
+    fun startPicking() {
+        searching = false
+        picking = true
+    }
+
+    fun closeSearch() {
+        searching = false
+        picking = false
+        search("")
     }
 
     fun pick(hit: Hit) {
         invalidate()
         if (startField) a = hit else b = hit
         startField = !startField
-        search("")
+        closeSearch()
         message = ""
+    }
+
+    fun selectDestination(hit: Hit) {
+        invalidate()
+        b = hit
+        closeSearch()
+        closeSearchEventId++
+    }
+
+    fun swapEndpoints() {
+        invalidate()
+        val prevA = a
+        a = b
+        b = prevA
+    }
+
+    fun openSaved(savedRoute: Saved, walk: Walk) {
+        invalidate()
+        closeSearch()
+        val parts = savedRoute.title.split(" → ", limit = 2)
+        val fromPoint = walk.points.firstOrNull() ?: a.point
+        val toPoint = walk.points.lastOrNull() ?: b.point
+        val fromLabel = parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: "Точка А"
+        val toLabel = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "Точка Б"
+        val fromHit = Hit(fromLabel, fromPoint)
+        val toHit = Hit(toLabel, toPoint)
+        a = fromHit
+        b = toHit
+        epoch = savedRoute.epoch
+        val input = RouteInput(fromHit, toHit, savedRoute.epoch)
+        result = RouteResult(input, listOf(walk))
+        showFast = true
+        routePresentationId++
+        openSavedEventId++
+        savedSelections = (savedSelections + SaveSelection(input, walk)).toList().takeLast(8).toSet()
     }
 
     fun search(value: String) {
         searchJob?.cancel()
         query = value
-        hits = emptyList()
-        if (value.trim().length < 2) return
+        searchMessage = ""
+        val trimmed = value.trim()
+        if (trimmed.length < 2) {
+            hits = emptyList()
+            return
+        }
         searchJob =
-            viewModelScope.launch {
-                delay(350)
+            modelScope.launch {
                 try {
-                    hits = repo.search(value.trim())
-                    message = if (hits.isEmpty()) "Адрес не найден. Выберите точку на карте" else ""
+                    val local = repo.searchLocal(trimmed)
+                    if (local.isNotEmpty()) {
+                        hits = local
+                        searchMessage = ""
+                        return@launch
+                    }
+                    hits = emptyList()
+                    delay(250)
+                    searchMessage = "Поиск адреса…"
+                    val remote = repo.searchRemote(trimmed)
+                    hits = remote
+                    searchMessage =
+                        if (remote.isEmpty()) "Адрес не найден. Выберите точку на карте" else ""
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    message = "Поиск недоступен. Повторите ввод или выберите точку"
+                    searchMessage = "Поиск недоступен. Повторите ввод или выберите точку"
                 }
             }
     }
 
     fun calculate() {
-        invalidate()
+        if (busy) return
+        requestRoute(keepPreviousResult = false)
+    }
+
+    fun departAt(time: Long) {
+        if (epoch == time) return
+        val hasExisting = result != null
+        val recalculate = busy || hasExisting
+        epoch = time
+        if (recalculate) requestRoute(keepPreviousResult = hasExisting)
+    }
+
+    fun setDetour(value: Int) {
+        limit = value
+        if (comfortable(walks, value, minShade) == null) showFast = true
+    }
+
+    fun selectMinShade(percent: Int) {
+        if (minShade == percent) return
+        minShade = percent
+        if (walks.isNotEmpty()) {
+            showFast = comfortable(walks, limit, percent) == null
+        }
+        selectionId++
+    }
+
+    fun selectRoute(fast: Boolean) {
+        if (showFast == fast) return
+        selectionId++
+        traceSection("route select tap #$selectionId") { showFast = fast }
+    }
+
+    private fun requestRoute(keepPreviousResult: Boolean) {
+        val prevShowFast = showFast
+        val previousWalks = if (keepPreviousResult) result?.walks.orEmpty() else emptyList()
+        invalidate(clearResult = !keepPreviousResult)
         busy = true
-        val departure = epoch
+        val input = RouteInput(a, b, epoch)
+        val requestId = operation
+        routeRequestId = requestId
+        val trace = android.os.Build.VERSION.SDK_INT >= 29
+        traceSection("route tap #$requestId") {}
         routeJob =
-            viewModelScope.launch {
+            modelScope.launch {
+                if (trace) android.os.Trace.beginAsyncSection("route total", requestId)
                 try {
-                    walks = repo.routes(a.point, b.point, departure)
-                    showFast = false
+                    val routes =
+                        repo.routes(input.from.point, input.to.point, input.departure, requestId)
+                    if (operation == requestId) {
+                        traceSection("route publish #$requestId") {
+                            result = RouteResult(input, routes)
+                            routePresentationId++
+                            val hasShaded = comfortable(routes, limit, minShade) != null
+                            showFast =
+                                if (!hasShaded) true
+                                else if (keepPreviousResult) prevShowFast
+                                else false
+                        }
+                    }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    message = e.localizedMessage ?: "Ошибка маршрута"
+                    if (
+                        keepPreviousResult &&
+                            previousWalks.isNotEmpty() &&
+                            e !is IllegalArgumentException
+                    ) {
+                        val local =
+                            try {
+                                repo.rescore(previousWalks, input.departure, requestId)
+                            } catch (localError: Exception) {
+                                if (localError is CancellationException) throw localError
+                                null
+                            }
+                        if (local != null && operation == requestId) {
+                            result = RouteResult(input, local)
+                            routePresentationId++
+                            val hasShaded = comfortable(local, limit) != null
+                            showFast = if (!hasShaded) true else prevShowFast
+                            routeFailed = false
+                            message = "Нет сети · тень пересчитана локально"
+                            return@launch
+                        }
+                    }
+                    if (operation == requestId) {
+                        result = null
+                        routeFailed = true
+                        message =
+                            when (e) {
+                                is IllegalArgumentException ->
+                                    e.message ?: "Проверьте выбранные точки"
+                                is java.net.SocketTimeoutException ->
+                                    "Сервис маршрутов не ответил вовремя"
+                                else -> "Маршрут недоступен. Проверьте подключение"
+                            }
+                    }
                 } finally {
-                    if (isActive) busy = false
+                    if (trace) android.os.Trace.endAsyncSection("route total", requestId)
+                    if (operation == requestId) busy = false
                 }
             }
     }
 
     fun save() {
+        if (saving || selectionSaved || busy) return
         val w = selected ?: return
-        viewModelScope.launch {
-            repo.save(a.label + " → " + b.label, w, epoch)
-            message = "Маршрут сохранён"
+        val input = result?.input ?: return
+        saving = true
+        message = ""
+        modelScope.launch {
+            try {
+                repo.save(input.from.label + " → " + input.to.label, w, input.departure)
+                savedSelections =
+                    (savedSelections + SaveSelection(input, w)).toList().takeLast(8).toSet()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (result?.input == input)
+                    message = "Не удалось сохранить маршрут. Попробуйте снова"
+            } finally {
+                saving = false
+            }
         }
+    }
+
+    fun deleteSaved(id: Int) {
+        val currentState = saved.value
+        val match =
+            if (currentState is ListState.Ready) {
+                currentState.items.find { it.first.id == id }
+            } else {
+                null
+            }
+        savedSelections =
+            if (match != null) {
+                val (s, w) = match
+                savedSelections.filterNot { it.input.departure == s.epoch && it.walk == w }.toSet()
+            } else {
+                emptySet()
+            }
+        modelScope.launch { repo.deleteSaved(id) }
     }
 
     fun purchase(title: String, id: Int = 0, done: Boolean = false) {
         if (title.isNotBlank())
-            viewModelScope.launch { repo.purchase(Purchase(id, title.trim(), done)) }
+            modelScope.launch { repo.purchase(Purchase(id, title.trim(), done)) }
+    }
+
+    fun deletePurchase(id: Int) {
+        modelScope.launch { repo.deletePurchase(id) }
     }
 
     fun theme(dark: Boolean) {
-        viewModelScope.launch { repo.theme(dark) }
+        modelScope.launch { repo.theme(dark) }
     }
 }
 
@@ -148,21 +436,45 @@ class CityModel @javax.inject.Inject constructor(val repo: Repository) : ViewMod
 class MainActivity : ComponentActivity() {
     private val vm: CityModel by viewModels()
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle =
+                SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+        )
         window.attributes = window.attributes.apply { preferredRefreshRate = 120f }
         MapLibre.getInstance(this)
         setContent {
-            val pref by vm.repo.dark.collectAsState(null)
-            val dark = pref ?: isSystemInDarkTheme()
-            MaterialTheme(
-                colorScheme =
-                    if (dark) darkColorScheme(primary = Color(0xff97d6bd))
-                    else lightColorScheme(primary = Color(0xff17624c))
-            ) {
+            val pref by vm.repo.darkTheme.collectAsStateWithLifecycle(initialValue = null)
+            val dark = pref ?: true
+            val darkReady = pref != null
+            SideEffect {
+                androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+                window.decorView.setBackgroundColor(
+                    if (dark) 0xff10100f.toInt() else 0xfff4f1ea.toInt()
+                )
+            }
+            ComfortTheme(dark = dark) {
+                val tokens = LocalComfortTokens.current
+                val density = LocalDensity.current
                 val nav = rememberNavController()
                 val entry by nav.currentBackStackEntryAsState()
-                val tabs = listOf("map", "places", "shopping", "settings")
+                val tabs = remember { listOf("map", "places", "settings") }
+                val tabLabels = remember { listOf("Карта", "Места", "Настройки") }
+                var dockHeightPx by remember { mutableIntStateOf(0) }
+                val dockInsetDp =
+                    if (dockHeightPx > 0) with(density) { dockHeightPx.toDp() } else 92.dp
+                val currentRoute = entry?.destination?.route
+                val selectedTabIndex =
+                    when {
+                        currentRoute?.substringBefore('/') == "places" -> 1
+                        currentRoute == "settings" || currentRoute == "shopping" -> 2
+                        else -> 0
+                    }
                 fun go(route: String) {
                     nav.navigate(route) {
                         popUpTo("map") { saveState = true }
@@ -170,187 +482,757 @@ class MainActivity : ComponentActivity() {
                         restoreState = true
                     }
                 }
-                Scaffold(
-                    bottomBar = {
-                        NavigationBar {
-                            listOf("Карта", "Места", "Покупки", "Настройки").forEachIndexed {
-                                i,
-                                name ->
-                                NavigationBarItem(
-                                    selected =
-                                        entry?.destination?.route?.substringBefore('/') == tabs[i],
-                                    onClick = { go(tabs[i]) },
-                                    icon = { Text(listOf("⌖", "◇", "✓", "☼")[i]) },
-                                    label = { Text(name) },
-                                )
-                            }
+                Box(Modifier.fillMaxSize().background(tokens.canvasBg)) {
+                    NavHost(
+                        navController = nav,
+                        startDestination = "map",
+                        modifier = Modifier.fillMaxSize(),
+                        enterTransition = {
+                            fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.985f)
+                        },
+                        exitTransition = { fadeOut(tween(150)) },
+                        popEnterTransition = {
+                            fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.985f)
+                        },
+                        popExitTransition = { fadeOut(tween(150)) },
+                    ) {
+                        composable("map") {
+                            RouteScreen(
+                                model = vm,
+                                dark = dark,
+                                darkReady = darkReady,
+                                bottomDockInset = dockInsetDp + 6.dp,
+                            )
                         }
-                    }
-                ) { padding ->
-                    Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
-                        NavHost(nav, "map") {
-                            composable("map") { Column(Modifier.fillMaxSize()) { RouteScreen(vm) } }
-                            composable("places") {
-                                Column {
+                        composable("places") {
+                            Box(Modifier.fillMaxSize()) {
+                                AtmosphericBackdrop(Modifier.fillMaxSize())
+                                Column(
+                                    Modifier.fillMaxSize()
+                                        .statusBarsPadding()
+                                        .imePadding()
+                                        .padding(horizontal = 16.dp)
+                                ) {
+                                    Spacer(Modifier.height(16.dp))
                                     Text(
-                                        "Фотоместа",
+                                        text = "Фотоместа",
                                         style = MaterialTheme.typography.headlineMedium,
+                                        color = tokens.textPrimary,
+                                    )
+                                    Text(
+                                        text = "Зелёные и тенистые точки Бишкека",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.textSecondary,
+                                        modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
                                     )
                                     DataList(vm.places, vm::retry) { places ->
-                                        LazyColumn {
-                                            items(places) {
-                                                ListItem(
-                                                    headlineContent = { Text(it.title) },
-                                                    modifier =
-                                                        Modifier.clickable {
-                                                            nav.navigate("places/" + it.id)
-                                                        },
-                                                )
+                                        LazyColumn(
+                                            contentPadding =
+                                                PaddingValues(bottom = dockInsetDp + 20.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            items(places, key = { it.id }) { place ->
+                                                EditorialPaperCard(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    cornerRadius = 14.dp,
+                                                    raised = false,
+                                                    halftoneIntensity = 0.34f,
+                                                    halftoneInk = tokens.shadeAccent,
+                                                ) {
+                                                    Row(
+                                                        modifier =
+                                                            Modifier.fillMaxWidth()
+                                                                .clickable(role = Role.Button) {
+                                                                    nav.navigate(
+                                                                        "places/" + place.id
+                                                                    )
+                                                                }
+                                                                .padding(12.dp),
+                                                        verticalAlignment =
+                                                            Alignment.CenterVertically,
+                                                        horizontalArrangement =
+                                                            Arrangement.spacedBy(12.dp),
+                                                    ) {
+                                                        PlaceThumbnail(place)
+                                                        Column(Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = place.title,
+                                                                style =
+                                                                    MaterialTheme.typography
+                                                                        .titleMedium,
+                                                                color = tokens.textPrimary,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                            Spacer(Modifier.height(4.dp))
+                                                            Text(
+                                                                text =
+                                                                    String.format(
+                                                                        java.util.Locale.US,
+                                                                        "%.4f, %.4f",
+                                                                        place.lat,
+                                                                        place.lon,
+                                                                    ),
+                                                                style =
+                                                                    MaterialTheme.typography
+                                                                        .labelSmall
+                                                                        .copy(
+                                                                            fontFeatureSettings =
+                                                                                "tnum"
+                                                                        ),
+                                                                color = tokens.textMuted,
+                                                            )
+                                                        }
+                                                        ComfortVectorIcon(
+                                                            kind = ComfortIconKind.ArrowForward,
+                                                            tint = tokens.textMuted,
+                                                            size = 18.dp,
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                            composable("places/{id}") { dest ->
+                        }
+                        composable("places/{id}") { dest ->
+                            Box(Modifier.fillMaxSize()) {
+                                AtmosphericBackdrop(Modifier.fillMaxSize())
                                 DataList(vm.places, vm::retry) { places ->
                                     places
                                         .find { it.id == dest.arguments?.getString("id") }
                                         ?.let { item ->
-                                            Column {
-                                                Text(
-                                                    item.title,
-                                                    style = MaterialTheme.typography.headlineMedium,
-                                                )
-                                                Photo(item)
-                                                Text(
-                                                    "Центр Бишкека · " + item.lat + ", " + item.lon
-                                                )
-                                                Button(
-                                                    onClick = {
-                                                        vm.startField = false
-                                                        vm.pick(
-                                                            Hit(
-                                                                item.title,
-                                                                Point(item.lon, item.lat),
-                                                            )
-                                                        )
-                                                        nav.popBackStack("map", false)
-                                                    }
+                                            Column(
+                                                modifier =
+                                                    Modifier.fillMaxSize()
+                                                        .statusBarsPadding()
+                                                        .verticalScroll(rememberScrollState())
+                                                        .padding(
+                                                            start = 16.dp,
+                                                            end = 16.dp,
+                                                            top = 12.dp,
+                                                            bottom = dockInsetDp + 24.dp,
+                                                        ),
+                                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement =
+                                                        Arrangement.spacedBy(10.dp),
                                                 ) {
-                                                    Text("Пройти сюда")
+                                                    EditorialPaperCard(
+                                                        cornerRadius = 10.dp,
+                                                        raised = true,
+                                                    ) {
+                                                        Row(
+                                                            modifier =
+                                                                Modifier.defaultMinSize(
+                                                                        minHeight = 44.dp
+                                                                    )
+                                                                    .clickable(
+                                                                        role = Role.Button
+                                                                    ) {
+                                                                        nav.popBackStack()
+                                                                    }
+                                                                    .padding(
+                                                                        horizontal = 12.dp,
+                                                                        vertical = 10.dp,
+                                                                    ),
+                                                            verticalAlignment =
+                                                                Alignment.CenterVertically,
+                                                            horizontalArrangement =
+                                                                Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            ComfortVectorIcon(
+                                                                kind = ComfortIconKind.ArrowBack,
+                                                                tint = tokens.textPrimary,
+                                                                size = 17.dp,
+                                                            )
+                                                            Text(
+                                                                text = "Назад",
+                                                                style =
+                                                                    MaterialTheme.typography
+                                                                        .labelLarge,
+                                                                color = tokens.textPrimary,
+                                                            )
+                                                        }
+                                                    }
                                                 }
-                                                TextButton(onClick = { nav.popBackStack() }) {
-                                                    Text("Назад")
+
+                                                EditorialPaperCard(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    cornerRadius = 16.dp,
+                                                    raised = false,
+                                                    cropMarks = true,
+                                                    halftoneIntensity = 0.26f,
+                                                    halftoneInk = tokens.shadeAccent,
+                                                ) {
+                                                    Column(
+                                                        Modifier.padding(16.dp),
+                                                        verticalArrangement =
+                                                            Arrangement.spacedBy(12.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = item.title,
+                                                            style =
+                                                                MaterialTheme.typography
+                                                                    .headlineMedium,
+                                                            color = tokens.textPrimary,
+                                                        )
+                                                        Photo(item)
+                                                        Row(
+                                                            verticalAlignment =
+                                                                Alignment.CenterVertically,
+                                                            horizontalArrangement =
+                                                                Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            ComfortVectorIcon(
+                                                                kind = ComfortIconKind.Pin,
+                                                                tint = tokens.shadeAccent,
+                                                                size = 15.dp,
+                                                            )
+                                                            Text(
+                                                                text =
+                                                                    "Центр Бишкека · " +
+                                                                        item.lat +
+                                                                        ", " +
+                                                                        item.lon,
+                                                                style =
+                                                                    MaterialTheme.typography
+                                                                        .bodySmall
+                                                                        .copy(
+                                                                            fontFeatureSettings =
+                                                                                "tnum"
+                                                                        ),
+                                                                color = tokens.textSecondary,
+                                                            )
+                                                        }
+                                                        LiquidPrimaryButton(
+                                                            text = "Пройти сюда",
+                                                            onClick = {
+                                                                vm.selectDestination(
+                                                                    Hit(
+                                                                        item.title,
+                                                                        Point(item.lon, item.lat),
+                                                                    )
+                                                                )
+                                                                nav.popBackStack("map", false)
+                                                            },
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                 }
                             }
-                            composable("shopping") {
-                                Column {
+                        }
+                        composable("shopping") {
+                            Box(Modifier.fillMaxSize()) {
+                                AtmosphericBackdrop(Modifier.fillMaxSize())
+                                Column(
+                                    Modifier.fillMaxSize()
+                                        .statusBarsPadding()
+                                        .imePadding()
+                                        .padding(horizontal = 16.dp)
+                                ) {
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        EditorialPaperCard(
+                                            cornerRadius = 10.dp,
+                                            raised = true,
+                                        ) {
+                                            Box(
+                                                modifier =
+                                                    Modifier.size(44.dp)
+                                                        .semantics { contentDescription = "Назад" }
+                                                        .clickable(role = Role.Button) {
+                                                            nav.popBackStack()
+                                                        },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                ComfortVectorIcon(
+                                                    kind = ComfortIconKind.ArrowBack,
+                                                    tint = tokens.textPrimary,
+                                                    size = 18.dp,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "Список покупок",
+                                            style = MaterialTheme.typography.headlineMedium,
+                                            color = tokens.textPrimary,
+                                        )
+                                    }
+                                    Spacer(Modifier.height(14.dp))
                                     DataList(vm.purchases, vm::retry) { items ->
                                         var input by rememberSaveable { mutableStateOf("") }
                                         var edit by rememberSaveable { mutableIntStateOf(0) }
-                                        Text(
-                                            "Список покупок",
-                                            style = MaterialTheme.typography.headlineMedium,
-                                        )
-                                        OutlinedTextField(
-                                            input,
-                                            { input = it },
-                                            label = { Text("Название покупки") },
-                                        )
-                                        Button(
-                                            onClick = {
-                                                vm.purchase(
-                                                    input,
-                                                    edit,
-                                                    items.find { it.id == edit }?.done ?: false,
-                                                )
-                                                input = ""
-                                                edit = 0
-                                            },
-                                            enabled = input.isNotBlank(),
+                                        EditorialPaperCard(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            cornerRadius = 14.dp,
+                                            raised = false,
+                                            cropMarks = true,
                                         ) {
-                                            Text(if (edit == 0) "Добавить" else "Сохранить")
-                                        }
-                                        if (items.isEmpty()) Text("Список пока пуст")
-                                        LazyColumn {
-                                            items(items) { p ->
-                                                ListItem(
-                                                    headlineContent = { Text(p.title) },
-                                                    leadingContent = {
-                                                        Checkbox(
-                                                            p.done,
-                                                            { vm.purchase(p.title, p.id, it) },
-                                                        )
-                                                    },
-                                                    modifier =
-                                                        Modifier.clickable {
-                                                            edit = p.id
-                                                            input = p.title
-                                                        },
+                                            Column(
+                                                Modifier.padding(14.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = input,
+                                                    onValueChange = { input = it },
+                                                    label = { Text("Название покупки") },
+                                                    singleLine = true,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    colors =
+                                                        OutlinedTextFieldDefaults.colors(
+                                                            focusedBorderColor = tokens.shadeAccent,
+                                                            unfocusedBorderColor =
+                                                                tokens.hairlineStrong,
+                                                            focusedContainerColor =
+                                                                if (tokens.dark) Color(0x6616181A)
+                                                                else Color(0xC8FFFFFF),
+                                                            unfocusedContainerColor =
+                                                                if (tokens.dark) Color(0x4416181A)
+                                                                else Color(0x96FFFFFF),
+                                                            focusedTextColor = tokens.textPrimary,
+                                                            unfocusedTextColor = tokens.textPrimary,
+                                                            focusedLabelColor = tokens.shadeAccent,
+                                                            unfocusedLabelColor =
+                                                                tokens.textSecondary,
+                                                        ),
+                                                    modifier = Modifier.fillMaxWidth(),
                                                 )
+                                                LiquidPrimaryButton(
+                                                    text =
+                                                        if (edit == 0) "Добавить" else "Сохранить",
+                                                    onClick = {
+                                                        vm.purchase(
+                                                            input,
+                                                            edit,
+                                                            items.find { it.id == edit }?.done
+                                                                ?: false,
+                                                        )
+                                                        input = ""
+                                                        edit = 0
+                                                    },
+                                                    enabled = input.isNotBlank(),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(14.dp))
+                                        if (items.isEmpty()) {
+                                            Text(
+                                                text = "Список пока пуст",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = tokens.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 4.dp),
+                                            )
+                                        }
+                                        LazyColumn(
+                                            contentPadding =
+                                                PaddingValues(bottom = dockInsetDp + 20.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            items(items, key = { it.id }) { p ->
+                                                EditorialPaperCard(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    cornerRadius = 12.dp,
+                                                    raised = !p.done,
+                                                ) {
+                                                    Row(
+                                                        modifier =
+                                                            Modifier.fillMaxWidth()
+                                                                .clickable {
+                                                                    edit = p.id
+                                                                    input = p.title
+                                                                }
+                                                                .padding(
+                                                                    horizontal = 8.dp,
+                                                                    vertical = 6.dp,
+                                                                ),
+                                                        verticalAlignment =
+                                                            Alignment.CenterVertically,
+                                                    ) {
+                                                        Checkbox(
+                                                            checked = p.done,
+                                                            onCheckedChange = {
+                                                                vm.purchase(p.title, p.id, it)
+                                                            },
+                                                            colors =
+                                                                CheckboxDefaults.colors(
+                                                                    checkedColor = tokens.ctaFill,
+                                                                    checkmarkColor = tokens.ctaInk,
+                                                                    uncheckedColor =
+                                                                        tokens.textSecondary,
+                                                                ),
+                                                        )
+                                                        Text(
+                                                            text = p.title,
+                                                            style =
+                                                                MaterialTheme.typography.bodyLarge
+                                                                    .copy(
+                                                                        textDecoration =
+                                                                            if (p.done)
+                                                                                TextDecoration
+                                                                                    .LineThrough
+                                                                            else null
+                                                                    ),
+                                                            color = tokens.textPrimary,
+                                                            modifier =
+                                                                Modifier.weight(1f)
+                                                                    .alpha(
+                                                                        if (p.done) 0.55f else 1f
+                                                                    )
+                                                                    .padding(horizontal = 4.dp),
+                                                        )
+                                                        IconButton(
+                                                            onClick = {
+                                                                if (edit == p.id) {
+                                                                    edit = 0
+                                                                    input = ""
+                                                                }
+                                                                vm.deletePurchase(p.id)
+                                                            },
+                                                            modifier =
+                                                                Modifier.semantics {
+                                                                    contentDescription =
+                                                                        "Удалить ${p.title}"
+                                                                },
+                                                        ) {
+                                                            ComfortVectorIcon(
+                                                                kind = ComfortIconKind.Trash,
+                                                                tint = tokens.textSecondary,
+                                                                size = 18.dp,
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                            composable("settings") {
-                                Column {
-                                    Text(
-                                        "Настройки",
-                                        style = MaterialTheme.typography.headlineMedium,
-                                    )
-                                    Row {
-                                        Text("Тёмная тема")
-                                        Switch(dark, { vm.theme(it) })
-                                    }
-                                    val ctx = LocalContext.current
-                                    val ask =
-                                        androidx.activity.compose.rememberLauncherForActivityResult(
-                                            androidx.activity.result.contract
-                                                .ActivityResultContracts
-                                                .RequestPermission()
-                                        ) {}
-                                    TextButton(
-                                        onClick = {
-                                            if (
-                                                android.os.Build.VERSION.SDK_INT >= 33 &&
-                                                    ctx.checkSelfPermission(
-                                                        android.Manifest.permission
-                                                            .POST_NOTIFICATIONS
-                                                    ) !=
-                                                        android.content.pm.PackageManager
-                                                            .PERMISSION_GRANTED
+                        }
+                        composable("settings") {
+                            val ctx = LocalContext.current
+                            val ask =
+                                androidx.activity.compose.rememberLauncherForActivityResult(
+                                    androidx.activity.result.contract.ActivityResultContracts
+                                        .RequestPermission()
+                                ) {}
+                            val refreshed by vm.repo.refreshed.collectAsStateWithLifecycle(null)
+                            val savedState by vm.saved.collectAsStateWithLifecycle()
+                            Box(Modifier.fillMaxSize()) {
+                                AtmosphericBackdrop(Modifier.fillMaxSize())
+                                LazyColumn(
+                                    modifier =
+                                        Modifier.fillMaxSize()
+                                            .statusBarsPadding()
+                                            .padding(horizontal = 16.dp),
+                                    contentPadding =
+                                        PaddingValues(
+                                            top = 16.dp,
+                                            bottom = dockInsetDp + 24.dp,
+                                        ),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    item(key = "header") {
+                                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Text(
+                                                text = "Настройки",
+                                                style = MaterialTheme.typography.headlineMedium,
+                                                color = tokens.textPrimary,
                                             )
-                                                ask.launch(
-                                                    android.Manifest.permission.POST_NOTIFICATIONS
-                                                )
-                                            WorkManager.getInstance(ctx)
-                                                .enqueueUniqueWork(
-                                                    "catalog",
-                                                    ExistingWorkPolicy.KEEP,
-                                                    OneTimeWorkRequestBuilder<CatalogWorker>()
-                                                        .build(),
-                                                )
+                                            EditorialPaperCard(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                cornerRadius = 16.dp,
+                                                raised = false,
+                                                cropMarks = true,
+                                            ) {
+                                                Column(Modifier.padding(vertical = 4.dp)) {
+                                                    Row(
+                                                        modifier =
+                                                            Modifier.fillMaxWidth()
+                                                                .padding(
+                                                                    horizontal = 16.dp,
+                                                                    vertical = 10.dp,
+                                                                ),
+                                                        verticalAlignment =
+                                                            Alignment.CenterVertically,
+                                                        horizontalArrangement =
+                                                            Arrangement.spacedBy(12.dp),
+                                                    ) {
+                                                        ComfortVectorIcon(
+                                                            kind =
+                                                                if (dark) ComfortIconKind.Moon
+                                                                else ComfortIconKind.Sun,
+                                                            tint = tokens.shadeAccent,
+                                                            size = 20.dp,
+                                                        )
+                                                        Text(
+                                                            text = "Тёмная тема",
+                                                            style =
+                                                                MaterialTheme.typography.bodyLarge,
+                                                            color = tokens.textPrimary,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        Switch(
+                                                            checked = dark,
+                                                            onCheckedChange = { vm.theme(it) },
+                                                            colors =
+                                                                SwitchDefaults.colors(
+                                                                    checkedThumbColor =
+                                                                        tokens.ctaInk,
+                                                                    checkedTrackColor =
+                                                                        tokens.ctaFill,
+                                                                    uncheckedThumbColor =
+                                                                        tokens.textSecondary,
+                                                                    uncheckedTrackColor =
+                                                                        tokens.hairline,
+                                                                ),
+                                                        )
+                                                    }
+                                                    Box(
+                                                        Modifier.fillMaxWidth()
+                                                            .padding(horizontal = 16.dp)
+                                                            .height(1.dp)
+                                                            .background(tokens.hairline)
+                                                    )
+                                                    Row(
+                                                        modifier =
+                                                            Modifier.fillMaxWidth()
+                                                                .defaultMinSize(minHeight = 52.dp)
+                                                                .clickable(role = Role.Button) {
+                                                                    nav.navigate("shopping")
+                                                                }
+                                                                .padding(
+                                                                    horizontal = 16.dp,
+                                                                    vertical = 12.dp,
+                                                                ),
+                                                        verticalAlignment =
+                                                            Alignment.CenterVertically,
+                                                        horizontalArrangement =
+                                                            Arrangement.spacedBy(12.dp),
+                                                    ) {
+                                                        ComfortVectorIcon(
+                                                            kind = ComfortIconKind.ShoppingBag,
+                                                            tint = tokens.shadeAccent,
+                                                            size = 20.dp,
+                                                        )
+                                                        Text(
+                                                            text = "Список покупок",
+                                                            style =
+                                                                MaterialTheme.typography.bodyLarge,
+                                                            color = tokens.textPrimary,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        ComfortVectorIcon(
+                                                            kind = ComfortIconKind.ArrowForward,
+                                                            tint = tokens.textMuted,
+                                                            size = 18.dp,
+                                                        )
+                                                    }
+                                                    Box(
+                                                        Modifier.fillMaxWidth()
+                                                            .padding(horizontal = 16.dp)
+                                                            .height(1.dp)
+                                                            .background(tokens.hairline)
+                                                    )
+                                                    Row(
+                                                        modifier =
+                                                            Modifier.fillMaxWidth()
+                                                                .defaultMinSize(minHeight = 52.dp)
+                                                                .clickable(role = Role.Button) {
+                                                                    if (
+                                                                        android.os.Build.VERSION
+                                                                            .SDK_INT >= 33 &&
+                                                                            ctx.checkSelfPermission(
+                                                                                android.Manifest
+                                                                                    .permission
+                                                                                    .POST_NOTIFICATIONS
+                                                                            ) !=
+                                                                                android.content.pm
+                                                                                    .PackageManager
+                                                                                    .PERMISSION_GRANTED
+                                                                    )
+                                                                        ask.launch(
+                                                                            android.Manifest
+                                                                                .permission
+                                                                                .POST_NOTIFICATIONS
+                                                                        )
+                                                                    WorkManager.getInstance(ctx)
+                                                                        .enqueueUniqueWork(
+                                                                            "catalog",
+                                                                            ExistingWorkPolicy.KEEP,
+                                                                            OneTimeWorkRequestBuilder<
+                                                                                    CatalogWorker
+                                                                                >()
+                                                                                .build(),
+                                                                        )
+                                                                }
+                                                                .padding(
+                                                                    horizontal = 16.dp,
+                                                                    vertical = 12.dp,
+                                                                ),
+                                                        verticalAlignment =
+                                                            Alignment.CenterVertically,
+                                                        horizontalArrangement =
+                                                            Arrangement.spacedBy(12.dp),
+                                                    ) {
+                                                        ComfortVectorIcon(
+                                                            kind = ComfortIconKind.Refresh,
+                                                            tint = tokens.fastAccent,
+                                                            size = 20.dp,
+                                                        )
+                                                        Column(Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "Обновить каталог в фоне",
+                                                                style =
+                                                                    MaterialTheme.typography
+                                                                        .bodyLarge,
+                                                                color = tokens.textPrimary,
+                                                            )
+                                                            refreshed?.let {
+                                                                Text(
+                                                                    text =
+                                                                        "Каталог обновлён " +
+                                                                            stamp(it),
+                                                                    style =
+                                                                        MaterialTheme.typography
+                                                                            .bodySmall
+                                                                            .copy(
+                                                                                fontFeatureSettings =
+                                                                                    "tnum"
+                                                                            ),
+                                                                    color = tokens.textMuted,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = "Сохранённые маршруты",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = tokens.textPrimary,
+                                                modifier = Modifier.padding(top = 6.dp),
+                                            )
                                         }
-                                    ) {
-                                        Text("Обновить каталог в фоне")
                                     }
-                                    val refreshed by vm.repo.refreshed.collectAsState(null)
-                                    refreshed?.let { Text("Каталог обновлён " + stamp(it)) }
-                                    Text("Сохранённые маршруты")
-                                    DataList(vm.saved, vm::retry) { saved ->
-                                        if (saved.isEmpty()) Text("Пока нет маршрутов")
-                                        LazyColumn {
-                                            items(saved) { (s, w) ->
-                                                ListItem(
-                                                    headlineContent = { Text(s.title) },
-                                                    supportingContent = {
-                                                        Text(stamp(s.epoch) + " · " + summary(w))
-                                                    },
-                                                )
+                                    when (val state = savedState) {
+                                        ListState.Loading ->
+                                            item(key = "saved-loading") {
+                                                Box(
+                                                    Modifier.fillMaxWidth().padding(24.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        color = tokens.shadeAccent
+                                                    )
+                                                }
+                                            }
+                                        ListState.Failed ->
+                                            item(key = "saved-failed") {
+                                                TextButton(onClick = vm::retry) {
+                                                    Text(
+                                                        "Повторить загрузку",
+                                                        color = tokens.shadeAccent,
+                                                    )
+                                                }
+                                            }
+                                        is ListState.Ready -> {
+                                            if (state.items.isEmpty()) {
+                                                item(key = "saved-empty") {
+                                                    EditorialPaperCard(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        cornerRadius = 12.dp,
+                                                        raised = false,
+                                                    ) {
+                                                        Text(
+                                                            text = "Пока нет маршрутов",
+                                                            style =
+                                                                MaterialTheme.typography.bodyMedium,
+                                                            color = tokens.textSecondary,
+                                                            modifier = Modifier.padding(16.dp),
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                items(state.items, key = { it.first.id }) { (s, w)
+                                                    ->
+                                                    EditorialPaperCard(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        cornerRadius = 14.dp,
+                                                        raised = false,
+                                                        halftoneIntensity =
+                                                            (0.18f + w.shade.toFloat() * 0.65f)
+                                                                .coerceIn(0.18f, 0.85f),
+                                                        halftoneInk = tokens.shadeAccent,
+                                                    ) {
+                                                        Row(
+                                                            modifier =
+                                                                Modifier.fillMaxWidth()
+                                                                    .clickable {
+                                                                        vm.openSaved(s, w)
+                                                                        go("map")
+                                                                    }
+                                                                    .padding(
+                                                                        start = 16.dp,
+                                                                        end = 6.dp,
+                                                                        top = 12.dp,
+                                                                        bottom = 12.dp,
+                                                                    ),
+                                                            verticalAlignment =
+                                                                Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = s.title,
+                                                                    style =
+                                                                        MaterialTheme.typography
+                                                                            .titleSmall,
+                                                                    color = tokens.textPrimary,
+                                                                    maxLines = 2,
+                                                                    overflow =
+                                                                        TextOverflow.Ellipsis,
+                                                                )
+                                                                Spacer(Modifier.height(4.dp))
+                                                                Text(
+                                                                    text =
+                                                                        stamp(s.epoch) +
+                                                                            " · " +
+                                                                            summary(w),
+                                                                    style =
+                                                                        MaterialTheme.typography
+                                                                            .bodySmall
+                                                                            .copy(
+                                                                                fontFeatureSettings =
+                                                                                    "tnum"
+                                                                            ),
+                                                                    color = tokens.textSecondary,
+                                                                )
+                                                            }
+                                                            IconButton(
+                                                                onClick = { vm.deleteSaved(s.id) },
+                                                                modifier =
+                                                                    Modifier.semantics {
+                                                                        contentDescription =
+                                                                            "Удалить маршрут ${s.title}"
+                                                                    },
+                                                            ) {
+                                                                ComfortVectorIcon(
+                                                                    kind = ComfortIconKind.Trash,
+                                                                    tint = tokens.textSecondary,
+                                                                    size = 18.dp,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -358,16 +1240,25 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+
+                    LiquidNavigationDock(
+                        tabs = tabs,
+                        labels = tabLabels,
+                        selectedIndex = selectedTabIndex,
+                        onSelect = { index -> go(tabs[index]) },
+                        modifier =
+                            Modifier.align(Alignment.BottomCenter).onSizeChanged {
+                                dockHeightPx = it.height
+                            },
+                    )
                 }
             }
         }
     }
 }
 
-fun stamp(t: Long) =
-    Instant.ofEpochSecond(t)
-        .atZone(ZoneId.of("Asia/Bishkek"))
-        .format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))
+fun stamp(t: Long): String =
+    Instant.ofEpochSecond(t).atZone(BISHKEK_ZONE).format(STAMP_FORMATTER)
 
 sealed interface ListState<out T> {
     data object Loading : ListState<Nothing>
@@ -383,210 +1274,153 @@ fun <T> DataList(
     retry: () -> Unit,
     content: @Composable (List<T>) -> Unit,
 ) {
+    val tokens = LocalComfortTokens.current
     when (val state = source.collectAsStateWithLifecycle().value) {
-        ListState.Loading -> CircularProgressIndicator()
-        ListState.Failed -> TextButton(onClick = retry) { Text("Повторить загрузку") }
+        ListState.Loading ->
+            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = tokens.shadeAccent)
+            }
+        ListState.Failed ->
+            TextButton(onClick = retry) {
+                Text("Повторить загрузку", color = tokens.shadeAccent)
+            }
         is ListState.Ready -> content(state.items)
     }
 }
 
-fun summary(w: Walk) =
-    "${(w.seconds/60).roundToInt()} мин · ${(w.km*1000).roundToInt()} м · ≈${(w.shade*100).roundToInt()}% в тени (по оценочным размерам ${(w.estimatedShade*100).roundToInt()}% пути) · ${(w.unknown*100).roundToInt()}% неизвестно"
+private fun wikimediaThumbUrl(photo: String, widthPx: Int): String {
+    val digest =
+        java.security.MessageDigest.getInstance("MD5")
+            .digest(photo.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    return "https://upload.wikimedia.org/wikipedia/commons/thumb/" +
+        digest.take(1) +
+        "/" +
+        digest.take(2) +
+        "/" +
+        photo +
+        "/${widthPx}px-" +
+        photo
+}
+
+private fun wikimediaImageRequest(
+    context: android.content.Context,
+    photo: String,
+    widthPx: Int,
+): coil.request.ImageRequest =
+    coil.request.ImageRequest.Builder(context)
+        .data(wikimediaThumbUrl(photo, widthPx))
+        .addHeader("User-Agent", "ComfortPath/1.4 (Android; Bishkek)")
+        .crossfade(true)
+        .build()
 
 @Composable
-fun ColumnScope.RouteScreen(v: CityModel) {
-    Row {
-        listOf(true, false).forEach { start ->
-            FilterChip(
-                selected = v.startField == start,
-                onClick = {
-                    v.startField = start
-                    v.search("")
-                },
-                label = {
-                    Text(
-                        (if (start) "Из: " else "В: ") + (if (start) v.a.label else v.b.label),
-                        maxLines = 1,
+private fun PlaceThumbnail(p: Place) {
+    val ctx = LocalContext.current
+    val tokens = LocalComfortTokens.current
+    val request = remember(ctx, p.photo) { wikimediaImageRequest(ctx, p.photo, 330) }
+    Box(
+        modifier =
+            Modifier.size(56.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (tokens.dark) Color(0xFF181A1C) else Color(0xFFE3E5E2)),
+        contentAlignment = Alignment.Center,
+    ) {
+        coil.compose.SubcomposeAsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+            loading = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    ComfortVectorIcon(
+                        kind = ComfortIconKind.Places,
+                        tint = tokens.textMuted,
+                        size = 22.dp,
                     )
-                },
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-    OutlinedTextField(
-        v.query,
-        v::search,
-        label = { Text("Улица и дом") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    if (v.hits.isNotEmpty())
-        LazyColumn(Modifier.heightIn(max = 140.dp)) {
-            items(v.hits) { TextButton(onClick = { v.pick(it) }) { Text(it.label) } }
-        }
-    CityMap(v, Modifier.fillMaxWidth().weight(1f))
-    Row {
-        listOf(10, 25, 50).forEach {
-            FilterChip(v.limit == it, { v.limit = it }, label = { Text("+$it%") })
-        }
-        val ctx = LocalContext.current
-        TextButton(
-            onClick = {
-                val z = Instant.ofEpochSecond(v.epoch).atZone(ZoneId.of("Asia/Bishkek"))
-                android.app
-                    .DatePickerDialog(
-                        ctx,
-                        { _, year, month, day ->
-                            android.app
-                                .TimePickerDialog(
-                                    ctx,
-                                    { _, hour, minute ->
-                                        v.invalidate()
-                                        v.epoch =
-                                            LocalDateTime.of(year, month + 1, day, hour, minute)
-                                                .atZone(z.zone)
-                                                .toEpochSecond()
-                                    },
-                                    z.hour,
-                                    z.minute,
-                                    true,
-                                )
-                                .show()
-                        },
-                        z.year,
-                        z.monthValue - 1,
-                        z.dayOfMonth,
+                }
+            },
+            error = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    ComfortVectorIcon(
+                        kind = ComfortIconKind.Places,
+                        tint = tokens.shadeAccent,
+                        size = 22.dp,
                     )
-                    .show()
-            }
-        ) {
-            Text(stamp(v.epoch))
-        }
-    }
-    androidx.compose.animation.AnimatedVisibility(v.message.isNotBlank()) { Text(v.message) }
-    if (v.walks.isNotEmpty()) {
-        Row {
-            TextButton(onClick = { v.showFast = true }) { Text("Быстрый") }
-            TextButton(onClick = { v.showFast = false }) { Text("Комфортный") }
-            TextButton(onClick = v::save) { Text("Сохранить") }
-        }
-        Text(summary(v.selected!!))
-        Text(
-            if (!v.showFast && comfortable(v.walks, v.limit) == null)
-                "Более тенистый вариант в пределах допуска не найден"
-            else "Расчёт по зданиям и оценочным кронам",
-            style = MaterialTheme.typography.bodySmall,
+                }
+            },
         )
-    }
-    Button(onClick = v::calculate, enabled = !v.busy, modifier = Modifier.fillMaxWidth()) {
-        Text(if (v.busy) "Расчёт маршрутов…" else "Построить маршрут")
     }
 }
 
-@Composable
-fun CityMap(v: CityModel, modifier: Modifier) {
-    val ctx = LocalContext.current
-    val view = remember {
-        MapView(ctx).apply {
-            onCreate(null)
-            setMaximumFps(120)
-        }
-    }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var ready by remember { mutableStateOf<MapLibreMap?>(null) }
-    DisposableEffect(view, lifecycle) {
-        val observer =
-            object : DefaultLifecycleObserver {
-                override fun onStart(owner: LifecycleOwner) = view.onStart()
+fun summary(w: Walk): String {
+    val shade =
+        if (w.unknown >= 0.999999) "тень · нет оценки"
+        else
+            "≈${(w.shade * 100).roundToInt()}% в тени (по оценке размеров ${(w.estimatedShade * 100).roundToInt()}% пути) · ${(w.unknown * 100).roundToInt()}% неизвестно"
+    return "${(w.seconds / 60).roundToInt()} мин · ${(w.km * 1000).roundToInt()} м · $shade"
+}
 
-                override fun onResume(owner: LifecycleOwner) = view.onResume()
-
-                override fun onPause(owner: LifecycleOwner) = view.onPause()
-
-                override fun onStop(owner: LifecycleOwner) = view.onStop()
-            }
-        lifecycle.addObserver(observer)
-        view.getMapAsync { map ->
-            map.cameraPosition =
-                org.maplibre.android.camera.CameraPosition.Builder()
-                    .target(LatLng(42.875, 74.604))
-                    .zoom(14.0)
-                    .build()
-            map.setStyle("https://tiles.openfreemap.org/styles/liberty") { ready = map }
-            map.addOnMapClickListener { p ->
-                v.pick(
-                    Hit(
-                        "%.4f, %.4f".format(p.latitude, p.longitude),
-                        Point(p.longitude, p.latitude),
-                    )
-                )
-                true
-            }
-        }
-        onDispose {
-            lifecycle.removeObserver(observer)
-            ready = null
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.onPause()
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) view.onStop()
-            view.onDestroy()
-        }
+internal fun openExternalUrl(context: android.content.Context, url: String): Boolean {
+    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, url.toUri())
+    if (context !is android.app.Activity) {
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    AndroidView({ view }, modifier)
-    LaunchedEffect(ready, v.a, v.b, v.selected) {
-        ready?.let { map ->
-            map.clear()
-            listOf(v.a, v.b).forEach {
-                map.addMarker(
-                    MarkerOptions().position(LatLng(it.point.lat, it.point.lon)).title(it.label)
-                )
-            }
-            v.selected?.let { w ->
-                map.addPolyline(
-                    PolylineOptions()
-                        .addAll(w.points.map { LatLng(it.lat, it.lon) })
-                        .color(android.graphics.Color.rgb(12, 121, 84))
-                        .width(5f)
-                )
-            }
-        }
-    }
+    return runCatching { context.startActivity(intent) }.isSuccess
 }
 
 @Composable
 fun Photo(p: Place) {
     val ctx = LocalContext.current
-    val digest =
-        remember(p.photo) {
-            java.security.MessageDigest.getInstance("MD5")
-                .digest(p.photo.toByteArray())
-                .joinToString("") { "%02x".format(it) }
-        }
-    val url =
-        "https://upload.wikimedia.org/wikipedia/commons/thumb/" +
-            digest.take(1) +
-            "/" +
-            digest.take(2) +
-            "/" +
-            p.photo +
-            "/960px-" +
-            p.photo
-    coil.compose.SubcomposeAsyncImage(
-        model = url,
-        contentDescription = p.title,
-        modifier = Modifier.fillMaxWidth().height(160.dp),
-        loading = { Text("Загрузка фотографии…") },
-        error = { Text("Фото недоступно") },
-    )
+    val tokens = LocalComfortTokens.current
+    val request = remember(ctx, p.photo) { wikimediaImageRequest(ctx, p.photo, 500) }
+    Box(
+        modifier =
+            Modifier.fillMaxWidth()
+                .height(200.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (tokens.dark) Color(0xFF151719) else Color(0xFFE3E5E2)),
+        contentAlignment = Alignment.Center,
+    ) {
+        coil.compose.SubcomposeAsyncImage(
+            model = request,
+            contentDescription = p.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+            loading = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "Загрузка фотографии…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary,
+                    )
+                }
+            },
+            error = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "Фото недоступно",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary,
+                    )
+                }
+            },
+        )
+    }
+    var openError by remember(p.photo) { mutableStateOf(false) }
     TextButton(
         onClick = {
-            ctx.startActivity(
-                android.content.Intent(
-                    android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://commons.wikimedia.org/wiki/File:" + p.photo),
-                )
-            )
+            openError = !openExternalUrl(ctx, "https://commons.wikimedia.org/wiki/File:" + p.photo)
         }
     ) {
-        Text("Автор и лицензия фотографии")
+        Text("Автор и лицензия фотографии", color = tokens.shadeAccent)
+    }
+    if (openError) {
+        Text(
+            "Не найдено приложение для открытия ссылки",
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.textSecondary,
+        )
     }
 }

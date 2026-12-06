@@ -1,0 +1,41 @@
+{
+  "trip": {
+    "summary": {
+      "time": 120,
+      "length": 0.18
+    },
+    "legs": [
+      {
+        "shape": "_nqwpA_cfhmC?_|B"
+      }
+    ]
+  },
+  "alternates": [
+    {
+      "trip": {
+        "summary": {
+          "time": 140,
+          "length": 0.18
+        },
+        "legs": [
+          {
+            "shape": "_grwpA_cfhmC?_|B"
+          }
+        ]
+      }
+    },
+    {
+      "trip": {
+        "summary": {
+          "time": 160,
+          "length": 0.18
+        },
+        "legs": [
+          {
+            "shape": "wyrwpA_cfhmC?_|B"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -8,9 +8,20 @@ plugins {
 android {
  namespace="kg.comfort.path"
  compileSdk=36
- defaultConfig { applicationId="kg.comfort.path"; minSdk=26; targetSdk=35; versionCode=1; versionName="1.0"; testInstrumentationRunner="androidx.test.runner.AndroidJUnitRunner" }
+ defaultConfig { applicationId="kg.comfort.path"; minSdk=26; targetSdk=35; versionCode=8; versionName="1.4.0"; testInstrumentationRunner="kg.comfort.path.ComfortTestRunner" }
+ buildTypes {
+  release {
+   isMinifyEnabled = true
+   isShrinkResources = true
+   proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+  }
+ }
+ sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")
  buildFeatures { compose=true }
  compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
+}
+composeCompiler {
+ stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 dependencies {
@@ -34,5 +45,7 @@ dependencies {
  androidTestImplementation(platform("androidx.compose:compose-bom:2024.09.00"))
  androidTestImplementation("androidx.compose.ui:ui-test-junit4")
  androidTestImplementation("androidx.test:runner:1.6.2")
+ androidTestImplementation("com.google.dagger:hilt-android-testing:2.57.2")
+ kaptAndroidTest("com.google.dagger:hilt-compiler:2.57.2")
  debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
