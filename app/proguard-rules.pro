@@ -12,6 +12,11 @@
 -keep class kg.comfort.path.KmSplit { *; }
 -keep class kg.comfort.path.SegmentEffort { *; }
 -keep class kg.comfort.path.ActivityType { *; }
+-keep class kg.comfort.path.GhostMode { *; }
+-keep class kg.comfort.path.FriendActivity { *; }
+-keep class kg.comfort.path.FriendPin { *; }
+-keep class kg.comfort.path.BlinkPing { *; }
+-keep class kg.comfort.path.BlinkProfile { *; }
 -keep class kg.comfort.path.Summary { *; }
 -keep class kg.comfort.path.Leg { *; }
 -keep class kg.comfort.path.Trip { *; }

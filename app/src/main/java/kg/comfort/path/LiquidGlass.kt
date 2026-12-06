@@ -1421,6 +1421,7 @@ internal fun LiquidNavigationDock(
                                         when (tab) {
                                             "map" -> ComfortIconKind.Map
                                             "sport" -> ComfortIconKind.Sport
+                                            "friends" -> ComfortIconKind.Friends
                                             "places" -> ComfortIconKind.Places
                                             else -> ComfortIconKind.Settings
                                         },
@@ -1581,6 +1582,7 @@ internal fun ShadeProgressBar(
 internal enum class ComfortIconKind {
     Map,
     Sport,
+    Friends,
     Places,
     Settings,
     Swap,
@@ -1818,6 +1820,23 @@ internal fun ComfortVectorIcon(
                         lineTo(20.5f * s, 11.5f * s)
                     }
                 drawPath(p, tint, style = stroke)
+            }
+            ComfortIconKind.Friends -> {
+                drawCircle(tint, 3.2f * s, pt(9f, 8.2f), style = stroke)
+                val body1 =
+                    Path().apply {
+                        moveTo(3.8f * s, 18.5f * s)
+                        cubicTo(4.2f * s, 14.5f * s, 6.8f * s, 13.5f * s, 9f * s, 13.5f * s)
+                        cubicTo(11.2f * s, 13.5f * s, 13.8f * s, 14.5f * s, 14.2f * s, 18.5f * s)
+                    }
+                drawPath(body1, tint, style = stroke)
+                drawCircle(tint, 2.5f * s, pt(16.2f, 9.2f), style = stroke)
+                val body2 =
+                    Path().apply {
+                        moveTo(14.5f * s, 14.2f * s)
+                        cubicTo(16.5f * s, 13.9f * s, 19.2f * s, 14.9f * s, 20f * s, 18.2f * s)
+                    }
+                drawPath(body2, tint, style = stroke)
             }
         }
     }

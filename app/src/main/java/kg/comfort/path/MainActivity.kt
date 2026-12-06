@@ -138,6 +138,21 @@ class CityModel internal constructor(
         private set
     var loopMessage by mutableStateOf("")
         private set
+    var blinkProfile by mutableStateOf(BlinkProfile(userId = "u-local"))
+        private set
+    var showFriendsOnMap by mutableStateOf(true)
+        private set
+    var remoteFriends by mutableStateOf<List<FriendPin>>(emptyList())
+        private set
+    var blinkNotice by mutableStateOf("")
+        private set
+    private var frozenAnchor: Point? = null
+    val visibleFriends by derivedStateOf {
+        val base =
+            if (blinkProfile.demoEnabled) BlinkEngine.demoFriends(Instant.now().epochSecond)
+            else emptyList()
+        if (remoteFriends.isEmpty()) base else remoteFriends + base
+    }
     var epoch by mutableLongStateOf(Instant.now().epochSecond)
     var message by mutableStateOf("")
     var searchMessage by mutableStateOf("")
@@ -225,6 +240,18 @@ class CityModel internal constructor(
         }
         modelScope.launch {
             weather = runCatching { repo.weather() }.getOrNull()
+        }
+        modelScope.launch {
+            runCatching {
+                repo.blinkProfile.collect { saved ->
+                    blinkProfile = saved
+                }
+            }
+        }
+        modelScope.launch {
+            repo.blinkClient?.remotePeers?.collect { peers ->
+                remoteFriends = peers
+            }
         }
     }
 
@@ -715,6 +742,120 @@ class CityModel internal constructor(
     fun theme(dark: Boolean) {
         modelScope.launch { repo.theme(dark) }
     }
+
+    fun selectShowFriendsOnMap(enabled: Boolean) {
+        showFriendsOnMap = enabled
+    }
+
+    fun selectBlinkDemoEnabled(enabled: Boolean) {
+        val next = blinkProfile.copy(demoEnabled = enabled)
+        blinkProfile = next
+        modelScope.launch { runCatching { repo.saveBlinkProfile(next) } }
+    }
+
+    fun selectGhostMode(mode: GhostMode, ctx: android.content.Context) {
+        val liveLoc = BlinkRealtimeClient.readLastKnownLocation(ctx)?.first ?: a.point
+        if (mode == GhostMode.FROZEN && frozenAnchor == null) {
+            frozenAnchor = liveLoc
+        } else if (mode != GhostMode.FROZEN) {
+            frozenAnchor = null
+        }
+        val next = blinkProfile.copy(ghostMode = mode)
+        blinkProfile = next
+        modelScope.launch { runCatching { repo.saveBlinkProfile(next) } }
+        publishBlinkPresence(ctx)
+        blinkNotice = "Ghost Mode: ${mode.label} (${mode.subtitle})"
+    }
+
+    fun connectBlinkServer(
+        ctx: android.content.Context,
+        name: String,
+        roomCode: String,
+        serverUrl: String,
+    ) {
+        val cleanName = name.trim().ifEmpty { "Я" }
+        val cleanRoom =
+            roomCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.ifEmpty { "BISH-42" }
+        val cleanUrl = serverUrl.trim()
+        val next =
+            blinkProfile.copy(
+                name = cleanName,
+                roomCode = cleanRoom,
+                serverUrl = cleanUrl,
+            )
+        blinkProfile = next
+        modelScope.launch { runCatching { repo.saveBlinkProfile(next) } }
+        if (cleanUrl.isBlank()) {
+            blinkNotice = "Укажите URL сервера (например, http://192.168.1.10:8088)"
+            return
+        }
+        val client = repo.blinkClient ?: return
+        if (client.connectionState.value != BlinkConnectionState.CONNECTED) {
+            client.connect(cleanUrl, cleanRoom, next.userId)
+            blinkNotice = "Подключаемся к комнате $cleanRoom…"
+            modelScope.launch {
+                delay(700)
+                publishBlinkPresence(ctx)
+            }
+        } else {
+            publishBlinkPresence(ctx)
+            blinkNotice = "Геопозиция обновлена в комнате $cleanRoom"
+        }
+    }
+
+    fun disconnectBlinkServer() {
+        repo.blinkClient?.disconnect()
+        blinkNotice = "Отключено от сервера"
+    }
+
+    private fun publishBlinkPresence(ctx: android.content.Context) {
+        val client = repo.blinkClient ?: return
+        val locPair = BlinkRealtimeClient.readLastKnownLocation(ctx)
+        val point = locPair?.first ?: a.point
+        val speed = locPair?.second ?: 0.0
+        val battery = BlinkRealtimeClient.readBatteryPercent(ctx)
+        client.sendPresence(
+            name = blinkProfile.name,
+            point = point,
+            speedMps = speed,
+            batteryPct = battery,
+            ghostMode = blinkProfile.ghostMode,
+            frozenAnchor = frozenAnchor,
+        )
+    }
+
+    fun sendBlinkPing(friend: FriendPin, emoji: String) {
+        val sent = repo.blinkClient?.sendPing(blinkProfile.name, emoji, "Для ${friend.name}") == true
+        blinkNotice =
+            if (sent) "$emoji Пинг отправлен в комнату (${friend.name})"
+            else "$emoji Пинг для ${friend.name} (демо-режим)"
+    }
+
+    fun routeToFriend(friend: FriendPin) {
+        selectDestination(Hit(friend.name, friend.toPoint()))
+        calculate()
+    }
+
+    fun routeToMeetFriend(friend: FriendPin) {
+        modelScope.launch {
+            val spot =
+                repo.findMeetSpot(
+                    me = a.point,
+                    friend = friend.toPoint(),
+                    epoch = epoch,
+                    personHeightM = personHeightM,
+                    seasonMode = seasonMode,
+                    windFromDeg = effectiveWindFromDeg,
+                )
+            selectDestination(Hit("Встреча · ${spot.label}", spot.point))
+            calculate()
+        }
+    }
+
+    override fun onCleared() {
+        repo.blinkClient?.disconnect()
+        super.onCleared()
+    }
 }
 
 @dagger.hilt.android.AndroidEntryPoint
@@ -748,8 +889,8 @@ class MainActivity : ComponentActivity() {
                 val density = LocalDensity.current
                 val nav = rememberNavController()
                 val entry by nav.currentBackStackEntryAsState()
-                val tabs = remember { listOf("map", "sport", "places", "settings") }
-                val tabLabels = remember { listOf("Карта", "Спорт", "Места", "Настройки") }
+                val tabs = remember { listOf("map", "sport", "friends", "places", "settings") }
+                val tabLabels = remember { listOf("Карта", "Спорт", "Друзья", "Места", "Настройки") }
                 var dockHeightPx by remember { mutableIntStateOf(0) }
                 val dockInsetDp =
                     if (dockHeightPx > 0) with(density) { dockHeightPx.toDp() } else 92.dp
@@ -757,8 +898,9 @@ class MainActivity : ComponentActivity() {
                 val selectedTabIndex =
                     when {
                         currentRoute == "sport" -> 1
-                        currentRoute?.substringBefore('/') == "places" -> 2
-                        currentRoute == "settings" || currentRoute == "shopping" -> 3
+                        currentRoute == "friends" -> 2
+                        currentRoute?.substringBefore('/') == "places" -> 3
+                        currentRoute == "settings" || currentRoute == "shopping" -> 4
                         else -> 0
                     }
                 fun go(route: String) {
@@ -792,6 +934,13 @@ class MainActivity : ComponentActivity() {
                         }
                         composable("sport") {
                             SportScreen(
+                                model = vm,
+                                bottomDockInset = dockInsetDp + 6.dp,
+                                onOpenMap = { go("map") },
+                            )
+                        }
+                        composable("friends") {
+                            FriendsScreen(
                                 model = vm,
                                 bottomDockInset = dockInsetDp + 6.dp,
                                 onOpenMap = { go("map") },

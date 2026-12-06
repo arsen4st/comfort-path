@@ -206,6 +206,7 @@ fun RouteScreen(
             modifier = Modifier.fillMaxSize(),
             visibleShadows = model.visibleShadows,
             heatmapTracks = if (model.showHeatmap) model.heatmapTracks else emptyList(),
+            friendPins = if (model.showFriendsOnMap) model.visibleFriends else emptyList(),
             epoch = model.epoch,
             seasonMode = model.seasonMode,
             windFromDeg = model.effectiveWindFromDeg,

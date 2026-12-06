@@ -297,6 +297,7 @@ class Repository(
     private val offlineRouter: OfflineRouteEngine? = null,
     private val weatherApi: OpenMeteoWeather? = null,
     private val airQualityApi: OpenMeteoAirQuality? = null,
+    val blinkClient: BlinkRealtimeClient? = null,
 ) {
     private val restoredCache = ConcurrentHashMap<Int, Pair<String, Walk>>()
 
@@ -457,6 +458,12 @@ class Repository(
     val darkKey = booleanPreferencesKey("dark")
     val personHeightKey = intPreferencesKey("person_height_cm")
     val seasonModeKey = stringPreferencesKey("season_mode")
+    val blinkUserIdKey = stringPreferencesKey("blink_user_id")
+    val blinkNameKey = stringPreferencesKey("blink_name")
+    val blinkRoomKey = stringPreferencesKey("blink_room")
+    val blinkServerKey = stringPreferencesKey("blink_server")
+    val blinkGhostKey = stringPreferencesKey("blink_ghost")
+    val blinkDemoKey = booleanPreferencesKey("blink_demo")
 
     private val prefsFlow by lazy {
         ctx.preferences.data.catch { e ->
@@ -472,6 +479,51 @@ class Repository(
             if (it[seasonModeKey] == SeasonMode.WINTER.name) SeasonMode.WINTER else SeasonMode.SUMMER
         }
     }
+    val blinkProfile by lazy {
+        prefsFlow.map { prefs ->
+            val modeStr = prefs[blinkGhostKey]
+            val mode = GhostMode.entries.find { it.name == modeStr } ?: GhostMode.PRECISE
+            BlinkProfile(
+                userId = prefs[blinkUserIdKey] ?: "u-" + (System.currentTimeMillis() % 100000L),
+                name = prefs[blinkNameKey] ?: "Я",
+                roomCode = prefs[blinkRoomKey] ?: "BISH-42",
+                serverUrl = prefs[blinkServerKey] ?: "",
+                ghostMode = mode,
+                demoEnabled = prefs[blinkDemoKey] ?: true,
+            )
+        }
+    }
+
+    suspend fun saveBlinkProfile(profile: BlinkProfile) {
+        ctx.preferences.edit {
+            it[blinkUserIdKey] = profile.userId
+            it[blinkNameKey] = profile.name
+            it[blinkRoomKey] = profile.roomCode
+            it[blinkServerKey] = profile.serverUrl
+            it[blinkGhostKey] = profile.ghostMode.name
+            it[blinkDemoKey] = profile.demoEnabled
+        }
+    }
+
+    suspend fun findMeetSpot(
+        me: Point,
+        friend: Point,
+        epoch: Long,
+        personHeightM: Double = DEFAULT_PERSON_HEIGHT_M,
+        seasonMode: SeasonMode = SeasonMode.SUMMER,
+        windFromDeg: Double = 315.0,
+    ): MeetSpot =
+        withContext(Dispatchers.Default) {
+            BlinkEngine.findShadedMidpoint(
+                me = me,
+                friend = friend,
+                shadow = shadows,
+                epoch = epoch,
+                personHeightM = personHeightM,
+                seasonMode = seasonMode,
+                windFromDeg = windFromDeg,
+            )
+        }
 
     suspend fun refresh() {
         seed()
@@ -1087,6 +1139,7 @@ object Services {
             offlineRouter,
             weatherApi,
             airQualityApi,
+            BlinkRealtimeClient(client, gson),
         )
     }
 }

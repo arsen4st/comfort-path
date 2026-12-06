@@ -47,6 +47,7 @@ import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
@@ -102,6 +103,7 @@ internal fun CityMap(
     modifier: Modifier,
     visibleShadows: List<List<Point>> = emptyList(),
     heatmapTracks: List<List<Point>> = emptyList(),
+    friendPins: List<FriendPin> = emptyList(),
     epoch: Long = 0L,
     seasonMode: SeasonMode = SeasonMode.SUMMER,
     windFromDeg: Double = 315.0,
@@ -314,6 +316,24 @@ internal fun CityMap(
                         circleStrokeWidth(2.8f),
                     )
             )
+            loaded.addSource(GeoJsonSource("friends-pins"))
+            loaded.addLayer(
+                CircleLayer("friends-pins-halo", "friends-pins")
+                    .withProperties(
+                        circleRadius(13.5f),
+                        circleColor(Expression.get("color")),
+                        circleOpacity(0.24f),
+                    )
+            )
+            loaded.addLayer(
+                CircleLayer("friends-pins-dot", "friends-pins")
+                    .withProperties(
+                        circleRadius(8.0f),
+                        circleColor(Expression.get("color")),
+                        circleStrokeColor(ground),
+                        circleStrokeWidth(2.4f),
+                    )
+            )
             android.os.Trace.beginSection("Map style ready")
             style = loaded
             failed = false
@@ -370,6 +390,19 @@ internal fun CityMap(
                 return@withContext
             }
             activeStyle.getSourceAs<GeoJsonSource>("sport-heatmap")?.setGeoJson(geo)
+        }
+    }
+
+    LaunchedEffect(style, friendPins) {
+        val activeStyle = style ?: return@LaunchedEffect
+        val geo =
+            if (friendPins.isEmpty()) EMPTY_COLLECTION
+            else withContext(Dispatchers.Default) { friendsPinsGeoJson(friendPins) }
+        withContext(Dispatchers.Main.immediate) {
+            if (disposedRef[0] || style !== activeStyle || !activeStyle.isFullyLoaded) {
+                return@withContext
+            }
+            activeStyle.getSourceAs<GeoJsonSource>("friends-pins")?.setGeoJson(geo)
         }
     }
 
@@ -783,6 +816,20 @@ private fun multiLineGeoJson(tracks: List<List<Point>>): FeatureCollection {
         val geo = ArrayList<GeoPoint>(pts.size)
         for (p in pts) geo.add(GeoPoint.fromLngLat(p.lon, p.lat))
         features.add(Feature.fromGeometry(LineString.fromLngLats(geo)))
+    }
+    return FeatureCollection.fromFeatures(features)
+}
+
+private fun friendsPinsGeoJson(pins: List<FriendPin>): FeatureCollection {
+    if (pins.isEmpty()) return EMPTY_COLLECTION
+    val features = ArrayList<Feature>(pins.size)
+    for (pin in pins) {
+        if (pin.ghostMode == GhostMode.INVISIBLE) continue
+        val f = Feature.fromGeometry(GeoPoint.fromLngLat(pin.lon, pin.lat))
+        f.addStringProperty("color", pin.colorHex.ifBlank { "#D94E28" })
+        f.addStringProperty("name", pin.name)
+        f.addStringProperty("initials", pin.initials)
+        features.add(f)
     }
     return FeatureCollection.fromFeatures(features)
 }
